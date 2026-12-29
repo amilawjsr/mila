@@ -217,6 +217,14 @@ export function semanticSearchCatalog(
     // Drop heavily penalized false positives when clean matches exist
     if (penalized && score < 15) continue;
 
+    // Prefer regular/plain variants over low-fat / non-fat / flavored when user didn't request them
+    if (
+      !/\b(low\s*fat|law\s*fat|non\s*fat|skim|zero\s*fat)\b/.test(clean) &&
+      /\b(low\s*fat|law\s*fat|non\s*fat|skim|zero\s*fat)\b/.test(titleNorm)
+    ) {
+      score -= 8;
+    }
+
     // Prefer shorter, cleaner titles when scores tie (e.g. "Garlic 1Kg" > "Garlic Flavored Mix")
     score -= Math.min(8, titleNorm.length * 0.08);
     if (product.k === 1) score += 3;

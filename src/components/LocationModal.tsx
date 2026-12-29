@@ -30,12 +30,26 @@ export const LocationModal: React.FC<LocationModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchAddressResult[]>([]);
-  const [showPinMap, setShowPinMap] = useState(true);
   const [pinning, setPinning] = useState(false);
 
   const miniMapRef = useRef<HTMLDivElement | null>(null);
   const leafletRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const onSelectLocationRef = useRef(onSelectLocation);
+
+  useEffect(() => {
+    onSelectLocationRef.current = onSelectLocation;
+  }, [onSelectLocation]);
+
+  // Allow closing with Escape key
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -54,14 +68,16 @@ export const LocationModal: React.FC<LocationModalProps> = ({
 
   // Interactive tap-anywhere-on-map pin picker inside the Location modal
   useEffect(() => {
-    if (!open || !showPinMap) return;
-    const timer = setTimeout(() => {
+    if (!open) return;
+    let invalidateTimer: number | undefined;
+    const timer = window.setTimeout(() => {
       if (!miniMapRef.current) return;
       if (leafletRef.current) {
         leafletRef.current.setView([currentLocation.lat, currentLocation.lng], 13);
         if (markerRef.current) {
           markerRef.current.setLatLng([currentLocation.lat, currentLocation.lng]);
         }
+        leafletRef.current.invalidateSize();
         return;
       }
 
@@ -91,7 +107,7 @@ export const LocationModal: React.FC<LocationModalProps> = ({
         marker.setLatLng([lat, lng]);
         setPinning(true);
         const resolved = await reverseGeocode(lat, lng);
-        onSelectLocation({
+        onSelectLocationRef.current({
           label: resolved.label,
           detail: resolved.detail,
           lat,
@@ -105,12 +121,18 @@ export const LocationModal: React.FC<LocationModalProps> = ({
 
       leafletRef.current = map;
       markerRef.current = marker;
-    }, 120);
+
+      // Ensure tiles render across full container once modal spring animation finishes
+      invalidateTimer = window.setTimeout(() => {
+        map.invalidateSize();
+      }, 260);
+    }, 100);
 
     return () => {
-      clearTimeout(timer);
+      window.clearTimeout(timer);
+      if (invalidateTimer) window.clearTimeout(invalidateTimer);
     };
-  }, [open, showPinMap, currentLocation.lat, currentLocation.lng, onSelectLocation]);
+  }, [open, currentLocation.lat, currentLocation.lng]);
 
   // Clean up map when modal closes
   useEffect(() => {
@@ -151,7 +173,7 @@ export const LocationModal: React.FC<LocationModalProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-zinc-900/50 backdrop-blur-xs"
+            className="fixed inset-0 bg-zinc-950/65 backdrop-blur-sm"
           />
 
           <motion.div
@@ -159,7 +181,7 @@ export const LocationModal: React.FC<LocationModalProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-            className="relative z-10 w-full max-w-xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-zinc-200 overflow-hidden max-h-[90vh] flex flex-col"
+            className="relative z-10 w-full max-w-xl bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-zinc-200 overflow-hidden max-h-[90vh] flex flex-col isolate"
           >
             {/* Header */}
             <div className="px-6 pt-6 pb-4 border-b border-zinc-100 flex items-start justify-between gap-4">
@@ -219,7 +241,7 @@ export const LocationModal: React.FC<LocationModalProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Type any road, suburb, or town in Sri Lanka..."
+                    placeholder="Search any road, suburb, or town..."
                     className="w-full pl-12 pr-4 py-3 bg-zinc-50 border border-zinc-200 rounded-2xl text-base text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:bg-white focus:border-emerald-700 focus:ring-4 focus:ring-emerald-700/10 transition-all"
                   />
                   {searching && (

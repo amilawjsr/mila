@@ -35,6 +35,12 @@ export const RoadRouteMap: React.FC<RoadRouteMapProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const onSelectStoreRef = useRef(onSelectStore);
+  const lastFitKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    onSelectStoreRef.current = onSelectStore;
+  }, [onSelectStore]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -60,6 +66,7 @@ export const RoadRouteMap: React.FC<RoadRouteMapProps> = ({
       map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
+      lastFitKeyRef.current = '';
     };
   }, []);
 
@@ -207,13 +214,15 @@ export const RoadRouteMap: React.FC<RoadRouteMapProps> = ({
         zIndexOffset: isSelected ? 500 : pt.isWinner ? 380 : pt.priceLkr !== null ? 260 : 120,
       }).addTo(group);
 
-      marker.on('click', () => onSelectStore(pt.supermarketId));
+      marker.on('click', () => onSelectStoreRef.current(pt.supermarketId));
     });
 
-    if (bounds.isValid()) {
+    const fitKey = `${userLocation.lat.toFixed(4)}:${userLocation.lng.toFixed(4)}:${stores.length}`;
+    if (bounds.isValid() && lastFitKeyRef.current !== fitKey) {
+      lastFitKeyRef.current = fitKey;
       map.fitBounds(bounds, { padding: [54, 54], maxZoom: 14, animate: true });
     }
-  }, [userLocation, stores, selectedStoreId, activeRoute, onSelectStore]);
+  }, [userLocation, stores, selectedStoreId, activeRoute]);
 
   const selectedNode = stores.find((s) => s.supermarketId === selectedStoreId);
 

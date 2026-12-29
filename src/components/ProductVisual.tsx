@@ -22,6 +22,7 @@ interface ProductVisualProps {
   variant?: 'thumb' | 'detail';
   className?: string;
   iconSize?: number;
+  eager?: boolean;
 }
 
 const FALLBACK_STYLES: Record<
@@ -49,8 +50,10 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
   variant = 'thumb',
   className = 'w-full h-full',
   iconSize = 36,
+  eager = false,
 }) => {
   const [attemptIdx, setAttemptIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
 
   // Build expanded URL candidates (including Glomark original URL fallback if 140-140 is missing)
   const candidateUrls: string[] = [];
@@ -70,6 +73,7 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
   const imgSignature = images.join('|');
   useEffect(() => {
     setAttemptIdx(0);
+    setLoaded(false);
   }, [imgSignature]);
 
   const resolvedUrl = candidateUrls[attemptIdx] || null;
@@ -79,20 +83,27 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
       <div
         className={`relative flex items-center justify-center bg-white overflow-hidden ${className}`}
       >
+        {!loaded && (
+          <div className="absolute inset-2 rounded-xl bg-zinc-100 animate-pulse" />
+        )}
         <img
           src={resolvedUrl}
           alt={alt}
-          loading="lazy"
+          loading={eager ? 'eager' : 'lazy'}
           decoding="async"
           referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
           onError={() => {
+            setLoaded(false);
             if (attemptIdx + 1 < candidateUrls.length) {
               setAttemptIdx((n) => n + 1);
             } else {
               setAttemptIdx(candidateUrls.length);
             }
           }}
-          className="w-full h-full object-contain p-2 transition-transform duration-300 group-hover:scale-105"
+          className={`relative z-10 w-full h-full object-contain p-2 transition-all duration-300 group-hover:scale-105 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
         />
       </div>
     );

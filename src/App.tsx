@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Search,
@@ -75,6 +75,24 @@ const QUICK_SEARCHES = [
   'Sunlight',
 ];
 
+const CART_STORAGE_KEY = 'mila_cart_v1';
+
+function loadSavedCart(): ShoppingListItem[] {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (i) => i && typeof i.id === 'string' && typeof i.referenceTitle === 'string' && i.qty > 0
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [];
+}
+
 function formatVerifiedStamp(iso: string): string {
   const dt = new Date(iso);
   const diffMins = Math.max(0, Math.round((Date.now() - dt.getTime()) / 60000));
@@ -117,17 +135,27 @@ export default function App() {
   const [locationModalOpen, setLocationModalOpen] = useState<boolean>(false);
   const [quickLocating, setQuickLocating] = useState<boolean>(false);
 
-  const [shoppingList, setShoppingList] = useState<ShoppingListItem[]>([]);
+  const [shoppingList, setShoppingList] = useState<ShoppingListItem[]>(() =>
+    loadSavedCart()
+  );
 
-  const setLocation = (next: UserLocation) => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(shoppingList));
+    } catch {
+      // ignore storage errors
+    }
+  }, [shoppingList]);
+
+  const setLocation = useCallback((next: UserLocation) => {
     setLocationState(next);
     saveLocation(next);
-  };
+  }, []);
 
-  const setTravelProfile = (next: TravelProfile) => {
+  const setTravelProfile = useCallback((next: TravelProfile) => {
     setTravelProfileState(next);
     saveTravelProfile(next);
-  };
+  }, []);
 
   // Load 10,303 verified products with images AND complete 974+ Sri Lankan branch database
   useEffect(() => {
@@ -220,7 +248,9 @@ export default function App() {
             if (!sampleUrl) sampleUrl = match.url;
             matchedLines.push({
               requestedTitle: item.referenceTitle,
+              requestedPack: item.referencePack,
               matchedTitle: match.t,
+              matchedPack: match.q,
               unitPriceLkr: match.p,
               qty: item.qty,
               lineTotalLkr,
@@ -790,13 +820,13 @@ export default function App() {
                 </div>
 
                 {shoppingList.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                     {shoppingList.map((entry) => (
                       <div
                         key={entry.id}
                         className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/90 p-3.5 flex items-center justify-between gap-3"
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
                           <div className="w-14 h-14 rounded-xl bg-white border border-zinc-200/80 overflow-hidden shrink-0">
                             <ProductVisual
                               images={entry.referenceImg ? [entry.referenceImg] : []}
@@ -805,11 +835,11 @@ export default function App() {
                               iconSize={24}
                             />
                           </div>
-                          <div className="min-w-0">
-                            <div className="text-sm sm:text-base font-semibold text-zinc-900 truncate">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm sm:text-base font-semibold text-zinc-900 leading-snug line-clamp-2">
                               {entry.referenceTitle}
                             </div>
-                            <div className="text-xs text-zinc-500 mt-0.5">
+                            <div className="text-xs text-zinc-500 mt-0.5 truncate">
                               {entry.brandFilter ? `${entry.brandFilter} ` : ''}
                               {entry.referencePack}
                               {entry.referencePrice

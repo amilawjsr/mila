@@ -266,6 +266,7 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                                 alt={group.displayName}
                                 className="w-full h-full"
                                 iconSize={22}
+                                eager={true}
                               />
                             </div>
 

@@ -18,6 +18,7 @@ import {
 import { SUPERMARKETS, SUPERMARKET_MAP } from '../data/supermarkets';
 import { formatLkr } from '../utils/analytics';
 import { findClosestChainBranch, type IslandBranch } from '../utils/branchStore';
+import { sanitizeShelfText } from '../utils/productGrouper';
 import { ProductVisual } from './ProductVisual';
 import { SupermarketLogo } from './SupermarketLogo';
 import {
@@ -174,6 +175,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 variant="detail"
                 className="w-full h-full rounded-2xl"
                 iconSize={72}
+                eager={true}
               />
             </div>
           </div>
@@ -205,12 +207,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
             {/* Lowest vs Highest Price Range Summary */}
             <div className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/90 p-5 space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 items-end">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 items-end">
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wider text-emerald-800">
                     Lowest shelf price
                   </div>
-                  <div className="font-display text-3xl sm:text-4xl font-bold text-emerald-800 tabular-nums leading-none mt-1">
+                  <div className="font-display text-3xl sm:text-4xl font-bold text-emerald-800 tabular-nums whitespace-nowrap leading-none mt-1">
                     {formatLkr(group.minPrice)}
                   </div>
                   <div className="text-xs text-zinc-500 mt-1">
@@ -223,7 +225,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     <div className="text-xs font-medium text-zinc-500">
                       Highest price
                     </div>
-                    <div className="font-display text-2xl sm:text-3xl font-bold text-zinc-700 tabular-nums leading-none mt-1">
+                    <div className="font-display text-2xl sm:text-3xl font-bold text-zinc-700 tabular-nums whitespace-nowrap leading-none mt-1">
                       {formatLkr(group.maxPrice)}
                     </div>
                     <div className="text-xs text-zinc-500 mt-1">
@@ -233,11 +235,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 )}
 
                 {group.bestUnitPrice > 0 && group.unitType && (
-                  <div className="col-span-2 sm:col-span-1 sm:border-l border-zinc-200 sm:pl-4 pt-2 sm:pt-0 border-t sm:border-t-0">
+                  <div className="col-span-2 lg:col-span-1 lg:border-l border-zinc-200 lg:pl-4 pt-2 lg:pt-0 border-t lg:border-t-0">
                     <div className="text-xs font-medium text-zinc-500">
                       Best unit rate
                     </div>
-                    <div className="text-lg font-bold text-zinc-900 tabular-nums mt-0.5">
+                    <div className="text-lg font-bold text-zinc-900 tabular-nums whitespace-nowrap mt-0.5">
                       {formatLkr(group.bestUnitPrice)} / {group.unitType}
                     </div>
                   </div>
@@ -378,7 +380,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                         )}
                       </div>
 
-                      <div className="text-sm text-zinc-700 truncate">{row.offer.t}</div>
+                      <div className="text-sm text-zinc-700 truncate">
+                        {sanitizeShelfText(row.offer.t)}
+                      </div>
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-zinc-500">
                         <span className="inline-flex items-center gap-1">

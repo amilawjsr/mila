@@ -14,6 +14,7 @@ import { SUPERMARKETS, SUPERMARKET_MAP } from '../data/supermarkets';
 import { findClosestChainBranch, type IslandBranch } from '../utils/branchStore';
 import { fetchRoadRoute } from '../utils/routingService';
 import { formatLkr } from '../utils/analytics';
+import { sanitizeShelfText } from '../utils/productGrouper';
 import { SupermarketLogo } from './SupermarketLogo';
 import { RoadRouteMap, type MapStoreNode } from './RoadRouteMap';
 import {
@@ -27,7 +28,9 @@ import type { SupermarketId, UserLocation } from '../types/market';
 
 export interface MatchedCartLine {
   requestedTitle: string;
+  requestedPack?: string;
   matchedTitle: string;
+  matchedPack?: string;
   unitPriceLkr: number;
   qty: number;
   lineTotalLkr: number;
@@ -543,35 +546,48 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
                     onClick={(e) => e.stopPropagation()}
                     className="rounded-2xl bg-white border border-zinc-200/80 divide-y divide-zinc-100 overflow-hidden"
                   >
-                    {row.matchedLines.map((line, lIdx) => (
-                      <div
-                        key={`${line.matchedTitle}-${lIdx}`}
-                        className="px-4 py-2.5 flex items-center justify-between gap-3 text-sm"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-zinc-900 truncate">
-                            {line.matchedTitle}
+                    {row.matchedLines.map((line, lIdx) => {
+                      const packDiffers =
+                        line.requestedPack &&
+                        line.matchedPack &&
+                        line.requestedPack.toLowerCase() !== line.matchedPack.toLowerCase();
+                      return (
+                        <div
+                          key={`${line.matchedTitle}-${lIdx}`}
+                          className="px-4 py-2.5 flex items-center justify-between gap-3 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-zinc-900 truncate">
+                              {sanitizeShelfText(line.matchedTitle)}
+                            </div>
+                            <div className="text-xs text-zinc-500 flex flex-wrap items-center gap-2">
+                              <span>
+                                Qty {line.qty} x {formatLkr(line.unitPriceLkr)}
+                              </span>
+                              {packDiffers && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-medium">
+                                  Sold as {line.matchedPack}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-xs text-zinc-500">
-                            Qty {line.qty} x {formatLkr(line.unitPriceLkr)}
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className="font-semibold text-zinc-900 tabular-nums whitespace-nowrap">
+                              {formatLkr(line.lineTotalLkr)}
+                            </span>
+                            <a
+                              href={line.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-emerald-800 hover:text-emerald-950"
+                              title="Verify price on supermarket site"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="font-semibold text-zinc-900 tabular-nums">
-                            {formatLkr(line.lineTotalLkr)}
-                          </span>
-                          <a
-                            href={line.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-emerald-800 hover:text-emerald-950"
-                            title="Verify price on supermarket site"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 

@@ -68,8 +68,18 @@ function buildCanonicalKey(product: CatalogProduct): string {
   return `${brandKey || 'gen'}::${tokenSig}::${packKey || 'std'}`;
 }
 
+export function sanitizeShelfText(str: string): string {
+  return String(str || '')
+    .replace(/\s*[—–]\s*/g, ', ')
+    .replace(/[·•]/g, ' ')
+    .replace(/;/g, ',')
+    .replace(/,\s*,+/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function cleanDisplayTitle(title: string, pack: string): string {
-  let clean = title.replace(/\s+/g, ' ').trim();
+  let clean = sanitizeShelfText(title);
   // Convert shouting ALL CAPS titles (e.g. from SPAR) into readable Title Case
   const letters = clean.replace(/[^a-zA-Z]/g, '');
   const upperCount = (clean.match(/[A-Z]/g) || []).length;
@@ -148,52 +158,74 @@ export function groupSearchHitsToProducts(
       }
     }
 
-    const offers = Array.from(byStore.values()).sort((a, b) => {
+    const rawOffers = Array.from(byStore.values()).sort((a, b) => {
       if (b.k !== a.k) return b.k - a.k;
       return a.p - b.p;
     });
 
-    if (offers.length === 0) continue;
+    if (rawOffers.length === 0) continue;
 
-    // Collect verified unique product images in priority order
-    const imgCandidates = [...allMatches]
-      .filter((m) => Boolean(m.img))
-      .sort((a, b) => (IMG_PRIORITY[a.s] || 9) - (IMG_PRIORITY[b.s] || 9));
-    const images: string[] = [];
-    for (const c of imgCandidates) {
-      if (c.img && !images.includes(c.img)) images.push(c.img);
+    // Guard against apples-to-oranges merges (e.g. 100g loose produce Rs. 93 vs 1kg bag Rs. 980 when pack label is missing)
+    const offerClusters: CatalogProduct[][] = [];
+    for (const offer of rawOffers) {
+      const targetCluster = offerClusters.find((cluster) => {
+        const refPrice = cluster[0].p;
+        const ratio = Math.max(offer.p, refPrice) / Math.max(1, Math.min(offer.p, refPrice));
+        return ratio <= 2.3;
+      });
+      if (targetCluster) {
+        targetCluster.push(offer);
+      } else {
+        offerClusters.push([offer]);
+      }
     }
 
-    // Pick cleanest title and pack label
-    const preferredTitleSource =
-      offers.find((o) => o.s === 'cargills' || o.s === 'glomark') || offers[0];
-    const packLabel = offers.find((o) => o.q)?.q || '';
-    const brand = offers.find((o) => o.b)?.b || '';
-    const unitType = offers.find((o) => o.ut)?.ut || '';
+    for (let cIdx = 0; cIdx < offerClusters.length; cIdx++) {
+      const offers = offerClusters[cIdx];
+      const clusterStores = new Set(offers.map((o) => o.s));
+      const clusterMatches = allMatches.filter((m) => clusterStores.has(m.s));
 
-    const prices = offers.map((o) => o.p);
-    const minPrice = Math.min(...prices);
-    const maxPrice = Math.max(...prices);
-    const unitPrices = offers.filter((o) => o.u > 0).map((o) => o.u);
-    const bestUnitPrice = unitPrices.length > 0 ? Math.min(...unitPrices) : 0;
+      // Collect verified unique product images in priority order
+      const imgCandidates = [...clusterMatches]
+        .filter((m) => Boolean(m.img))
+        .sort((a, b) => (IMG_PRIORITY[a.s] || 9) - (IMG_PRIORITY[b.s] || 9));
+      const images: string[] = [];
+      for (const c of imgCandidates) {
+        if (c.img && !images.includes(c.img)) images.push(c.img);
+      }
 
-    groups.push({
-      id: key,
-      displayName: cleanDisplayTitle(preferredTitleSource.t, packLabel),
-      brand,
-      packLabel,
-      unitType,
-      images,
-      offers,
-      allMatches,
-      minPrice,
-      maxPrice,
-      bestUnitPrice,
-      savingsLkr: Math.max(0, maxPrice - minPrice),
-      storeCount: offers.length,
-      lowestStoreId: offers[0].s,
-      relevanceScore: bucket.bestScore + (offers.length > 1 ? Math.min(18, (offers.length - 1) * 7) : 0),
-    });
+      // Pick cleanest title and pack label
+      const preferredTitleSource =
+        offers.find((o) => o.s === 'cargills' || o.s === 'glomark') || offers[0];
+      const packLabel = offers.find((o) => o.q)?.q || '';
+      const brand = offers.find((o) => o.b)?.b || '';
+      const unitType = offers.find((o) => o.ut)?.ut || '';
+
+      const prices = offers.map((o) => o.p);
+      const minPrice = Math.min(...prices);
+      const maxPrice = Math.max(...prices);
+      const unitPrices = offers.filter((o) => o.u > 0).map((o) => o.u);
+      const bestUnitPrice = unitPrices.length > 0 ? Math.min(...unitPrices) : 0;
+
+      groups.push({
+        id: cIdx === 0 ? key : `${key}::${offers[0].s}`,
+        displayName: cleanDisplayTitle(preferredTitleSource.t, packLabel),
+        brand,
+        packLabel,
+        unitType,
+        images,
+        offers,
+        allMatches: clusterMatches,
+        minPrice,
+        maxPrice,
+        bestUnitPrice,
+        savingsLkr: Math.max(0, maxPrice - minPrice),
+        storeCount: offers.length,
+        lowestStoreId: offers[0].s,
+        relevanceScore:
+          bucket.bestScore + (offers.length > 1 ? Math.min(18, (offers.length - 1) * 7) : 0),
+      });
+    }
   }
 
   if (sortMode === 'price_low') {

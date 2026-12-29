@@ -57,10 +57,22 @@ export const NearbyExplorer: React.FC<NearbyExplorerProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
   const pinDropRef = useRef<boolean>(false);
+  const onSelectLocationRef = useRef(onSelectLocation);
+  const lastFitKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    onSelectLocationRef.current = onSelectLocation;
+  }, [onSelectLocation]);
 
   useEffect(() => {
     pinDropRef.current = pinDropMode;
   }, [pinDropMode]);
+
+  // Clear stale selected branch whenever user changes location
+  useEffect(() => {
+    setSelectedStore(null);
+    setActiveRoute(null);
+  }, [userLocation.lat, userLocation.lng]);
 
   // Instant 0ms lookup across ALL 1,000+ real Sri Lankan supermarkets inside the chosen radius
   const storesInRadius = useMemo(
@@ -130,7 +142,7 @@ export const NearbyExplorer: React.FC<NearbyExplorerProps> = ({
       setPinDropMode(false);
       setSelectedStore(null);
       const resolved = await reverseGeocode(lat, lng);
-      onSelectLocation({
+      onSelectLocationRef.current({
         label: resolved.label,
         detail: resolved.detail,
         lat,
@@ -146,8 +158,9 @@ export const NearbyExplorer: React.FC<NearbyExplorerProps> = ({
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
+      lastFitKeyRef.current = '';
     };
-  }, [onSelectLocation]);
+  }, []);
 
   // Update radius circle, ALL markers inside radius, and road route polyline
   useEffect(() => {
@@ -265,8 +278,12 @@ export const NearbyExplorer: React.FC<NearbyExplorerProps> = ({
       }
     });
 
-    // Fit map smoothly to exact radius ring
-    map.fitBounds(circle.getBounds(), { padding: [24, 24], animate: true });
+    // Only re-fit viewport when user location or radius changes (preserves zoom when tapping a store)
+    const fitKey = `${userLocation.lat.toFixed(4)}:${userLocation.lng.toFixed(4)}:${radiusKm}`;
+    if (lastFitKeyRef.current !== fitKey) {
+      lastFitKeyRef.current = fitKey;
+      map.fitBounds(circle.getBounds(), { padding: [24, 24], animate: true });
+    }
   }, [userLocation, radiusKm, visibleStores, selectedStore, activeRoute]);
 
   const displayedList = visibleStores.slice(0, visibleLimit);
