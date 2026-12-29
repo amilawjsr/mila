@@ -1,95 +1,205 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Search,
   MapPin,
   ShoppingBasket,
-  TrendingUp,
-  Compass,
   Navigation,
   ChevronDown,
-  BarChart3,
+  Map as MapIcon,
   Tag,
+  ShieldCheck,
   Loader2,
+  BarChart3,
+  Calculator,
+  ExternalLink,
 } from 'lucide-react';
-import { GROCERY_ITEMS, ITEM_MAP } from './data/items';
-import { PRESET_LOCATIONS } from './data/branches';
-import { SUPERMARKET_MAP } from './data/supermarkets';
+import { PRESET_LOCATIONS, findNearestBranch } from './data/branches';
+import { SUPERMARKETS, SUPERMARKET_MAP } from './data/supermarkets';
+import { formatLkr } from './utils/analytics';
 import {
-  computeBuyDecision,
-  formatLkr,
-  getPackOption,
-  getStoreSnapshots,
-} from './utils/analytics';
+  calculateTripCost,
+  formatRelativeVerifiedTime,
+  loadLivePrices,
+  loadPriceHistory,
+} from './utils/liveData';
 import { detectExactBrowserLocation } from './utils/locationService';
 import { MilaLogo } from './components/MilaLogo';
 import { SupermarketLogo } from './components/SupermarketLogo';
 import { AnimatedPrice } from './components/AnimatedNumber';
-import { StorePriceList } from './components/StorePriceList';
-import { PriceHistoryChart } from './components/PriceHistoryChart';
-import { BuyVerdictCard } from './components/BuyVerdictCard';
-import { ItemPickerModal } from './components/ItemPickerModal';
+import { LiveBrandPriceList } from './components/LiveBrandPriceList';
+import { SupermarketMap, type MapStorePoint } from './components/SupermarketMap';
+import {
+  TripCostCalculator,
+  type TripStoreCandidate,
+} from './components/TripCostCalculator';
+import { PriceInsightsPanel } from './components/PriceInsightsPanel';
+import { LiveItemPickerModal } from './components/LiveItemPickerModal';
 import { LocationModal } from './components/LocationModal';
-import { MarketOverviewTab } from './components/MarketOverviewTab';
-import { BasketOptimizerTab } from './components/BasketOptimizerTab';
-import type { BasketEntry, TravelMode, UserLocation } from './types/market';
+import { LiveBasketTab, type LiveBasketEntry } from './components/LiveBasketTab';
+import type {
+  CalculatorTransport,
+  LiveItem,
+  LiveListing,
+  LivePricesPayload,
+  PriceHistoryPayload,
+} from './types/liveMarket';
+import type { SupermarketId, TravelMode, UserLocation } from './types/market';
 
-type AppTab = 'prices' | 'market' | 'basket';
-type DeepPanel = 'none' | 'trends' | 'timing';
+type AppTab = 'prices' | 'map' | 'basket';
+type DeepPanel = 'none' | 'trip' | 'insights';
 
-const QUICK_PICKS = ['garlic', 'red-onions', 'nadu-rice', 'red-dhal', 'coconut', 'potatoes', 'eggs'];
-
-const INITIAL_BASKET: BasketEntry[] = [
-  { itemId: 'garlic', packId: '500g', qty: 1 },
-  { itemId: 'nadu-rice', packId: '5kg', qty: 1 },
-  { itemId: 'red-dhal', packId: '1kg', qty: 1 },
-  { itemId: 'coconut', packId: '5nuts', qty: 1 },
+const QUICK_ITEM_IDS = [
+  'fresh-milk',
+  'garlic',
+  'red-dhal',
+  'nadu-rice',
+  'milk-powder',
+  'coconut-oil',
+  'eggs',
+  'potatoes',
 ];
 
 export default function App() {
+  const [payload, setPayload] = useState<LivePricesPayload | null>(null);
+  const [history, setHistory] = useState<PriceHistoryPayload>({ snapshots: [] });
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<AppTab>('prices');
-  const [selectedItemId, setSelectedItemId] = useState<string>('garlic');
-  const [selectedPackByItem, setSelectedPackByItem] = useState<Record<string, string>>({});
+  const [selectedItemId, setSelectedItemId] = useState<string>('fresh-milk');
+  const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
   const [deepPanel, setDeepPanel] = useState<DeepPanel>('none');
+  const [selectedMapStore, setSelectedMapStore] = useState<SupermarketId | null>(null);
 
   const [location, setLocation] = useState<UserLocation>(PRESET_LOCATIONS[1]);
-  const [travelMode, setTravelMode] = useState<TravelMode>('car');
-  const [sortByNetCost, setSortByNetCost] = useState<boolean>(false);
+  const [transport, setTransport] = useState<CalculatorTransport>('car');
   const [quickLocating, setQuickLocating] = useState(false);
 
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [locationModalOpen, setLocationModalOpen] = useState(false);
-  const [basket, setBasket] = useState<BasketEntry[]>(INITIAL_BASKET);
+  const [basket, setBasket] = useState<LiveBasketEntry[]>([]);
 
-  const item = ITEM_MAP[selectedItemId] || GROCERY_ITEMS[0];
-  const activePackId = selectedPackByItem[item.id] || item.defaultPackId;
-  const activePack = getPackOption(item, activePackId);
+  useEffect(() => {
+    Promise.all([loadLivePrices(), loadPriceHistory()])
+      .then(([live, hist]) => {
+        setPayload(live);
+        setHistory(hist);
 
-  const snapshots = useMemo(
-    () => getStoreSnapshots(item, activePack.id, location, travelMode),
-    [item, activePack.id, location, travelMode]
-  );
+        // Pre-seed a helpful starter basket from genuine live listings
+        const starters: LiveBasketEntry[] = [];
+        for (const id of ['fresh-milk', 'garlic', 'red-dhal', 'nadu-rice']) {
+          const it = live.items.find((x) => x.id === id);
+          if (it && it.listings.length > 0) {
+            const best = it.listings[0];
+            starters.push({
+              key: `${it.id}::${best.supermarketId}::${best.rawTitle}`,
+              itemId: it.id,
+              itemName: it.name,
+              brand: best.brand,
+              rawTitle: best.rawTitle,
+              packLabel: best.packLabel,
+              supermarketId: best.supermarketId,
+              shelfPrice: best.shelfPrice,
+              sourceUrl: best.sourceUrl,
+              qty: 1,
+            });
+          }
+        }
+        setBasket(starters);
+      })
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load live price data');
+      });
+  }, []);
 
-  const decision = useMemo(
-    () => computeBuyDecision(item, activePack.id),
-    [item, activePack.id]
-  );
+  const item: LiveItem | null = useMemo(() => {
+    if (!payload) return null;
+    return payload.items.find((i) => i.id === selectedItemId) || payload.items[0] || null;
+  }, [payload, selectedItemId]);
 
-  const cheapestSnap = snapshots[0];
-  const highestSnap = snapshots[snapshots.length - 1];
-  const maxSave = highestSnap && cheapestSnap ? highestSnap.packPrice - cheapestSnap.packPrice : 0;
+  const activeListings = useMemo(() => {
+    if (!item) return [];
+    if (selectedBrand === 'ALL') return item.listings;
+    return item.listings.filter((l) => l.brand === selectedBrand);
+  }, [item, selectedBrand]);
 
-  const bestNearbySnap = useMemo(() => {
-    return snapshots.reduce((best, curr) =>
-      curr.netEffectiveCost < best.netEffectiveCost ? curr : best
-    );
-  }, [snapshots]);
+  const cheapestListing = activeListings[0] || null;
+  const highestListing = activeListings[activeListings.length - 1] || null;
+  const maxUnitSpread =
+    cheapestListing && highestListing
+      ? highestListing.normalizedUnitPrice - cheapestListing.normalizedUnitPrice
+      : 0;
 
-  const isInBasket = basket.some((b) => b.itemId === item.id);
+  // Build nearby map points & trip calculator candidates dynamically from current GPS location
+  const { mapPoints, tripCandidates, bestNearbyCandidate } = useMemo(() => {
+    if (!payload || !item) {
+      return {
+        mapPoints: [] as MapStorePoint[],
+        tripCandidates: [] as TripStoreCandidate[],
+        bestNearbyCandidate: null as (TripStoreCandidate & { grandTotal: number }) | null,
+      };
+    }
+
+    const candidates: TripStoreCandidate[] = [];
+    for (const storeId of payload.liveSupermarkets) {
+      const storeBest = activeListings
+        .filter((l) => l.supermarketId === storeId)
+        .sort((a, b) => a.normalizedUnitPrice - b.normalizedUnitPrice)[0];
+      if (!storeBest) continue;
+      const nearest = findNearestBranch(storeId, location.lat, location.lng);
+      candidates.push({
+        supermarketId: storeId,
+        branchName: nearest.branch.branchName,
+        distanceKm: nearest.km,
+        shelfPrice: storeBest.shelfPrice,
+        packLabel: storeBest.packLabel,
+        brand: storeBest.brand,
+        sourceUrl: storeBest.sourceUrl,
+      });
+    }
+
+    const evaluated = candidates
+      .map((c) => {
+        const trip = calculateTripCost(c.distanceKm, transport, payload.fuelAndRideBenchmarks);
+        return { ...c, grandTotal: c.shelfPrice + trip.travelCostLkr };
+      })
+      .sort((a, b) => a.grandTotal - b.grandTotal);
+
+    const bestNearby = evaluated[0] || null;
+    const minShelf =
+      candidates.length > 0 ? Math.min(...candidates.map((c) => c.shelfPrice)) : null;
+
+    const points: MapStorePoint[] = SUPERMARKETS.map((s) => {
+      const nearest = findNearestBranch(s.id, location.lat, location.lng);
+      const found = evaluated.find((e) => e.supermarketId === s.id);
+      const isLive = payload.liveSupermarkets.includes(s.id);
+      return {
+        supermarketId: s.id,
+        branchName: nearest.branch.branchName,
+        lat: nearest.branch.lat,
+        lng: nearest.branch.lng,
+        distanceKm: nearest.km,
+        priceLkr: found ? found.shelfPrice : null,
+        totalWithTravelLkr: found ? found.grandTotal : null,
+        isLowest: Boolean(found && minShelf !== null && found.shelfPrice === minShelf),
+        statusLabel: isLive ? 'Not listed' : 'In-store',
+      };
+    });
+
+    return {
+      mapPoints: points,
+      tripCandidates: candidates,
+      bestNearbyCandidate: bestNearby,
+    };
+  }, [payload, item, activeListings, location, transport]);
+
+  const basketKeys = useMemo(() => new Set(basket.map((b) => b.key)), [basket]);
   const totalBasketItems = basket.reduce((acc, b) => acc + b.qty, 0);
 
-  const handleSelectItem = (id: string) => {
+  const handleSelectItem = (id: string, brand?: string) => {
     setSelectedItemId(id);
+    setSelectedBrand(brand || 'ALL');
+    setSelectedMapStore(null);
     setActiveTab('prices');
   };
 
@@ -105,49 +215,81 @@ export default function App() {
     }
   };
 
-  const handleToggleBasket = (itemId: string) => {
-    const targetItem = ITEM_MAP[itemId];
-    if (!targetItem) return;
+  const handleAddListingToBasket = (targetItem: LiveItem, listing: LiveListing) => {
+    const key = `${targetItem.id}::${listing.supermarketId}::${listing.rawTitle}`;
     setBasket((prev) => {
-      const exists = prev.find((b) => b.itemId === itemId);
+      const exists = prev.find((b) => b.key === key);
       if (exists) {
-        return prev.map((b) => (b.itemId === itemId ? { ...b, qty: b.qty + 1 } : b));
+        return prev.map((b) => (b.key === key ? { ...b, qty: b.qty + 1 } : b));
       }
       return [
         ...prev,
         {
-          itemId,
-          packId: selectedPackByItem[itemId] || targetItem.defaultPackId,
+          key,
+          itemId: targetItem.id,
+          itemName: targetItem.name,
+          brand: listing.brand,
+          rawTitle: listing.rawTitle,
+          packLabel: listing.packLabel,
+          supermarketId: listing.supermarketId,
+          shelfPrice: listing.shelfPrice,
+          sourceUrl: listing.sourceUrl,
           qty: 1,
         },
       ];
     });
   };
 
-  const handleUpdateBasketQty = (itemId: string, delta: number) => {
+  const handleQuickAddItem = (targetItem: LiveItem) => {
+    if (targetItem.listings.length === 0) return;
+    handleAddListingToBasket(targetItem, targetItem.listings[0]);
+  };
+
+  const handleUpdateBasketQty = (key: string, delta: number) => {
     setBasket((prev) =>
       prev
-        .map((b) => (b.itemId === itemId ? { ...b, qty: b.qty + delta } : b))
+        .map((b) => (b.key === key ? { ...b, qty: b.qty + delta } : b))
         .filter((b) => b.qty > 0)
     );
   };
 
-  const handleRemoveBasketItem = (itemId: string) => {
-    setBasket((prev) => prev.filter((b) => b.itemId !== itemId));
+  const handleRemoveBasketItem = (key: string) => {
+    setBasket((prev) => prev.filter((b) => b.key !== key));
   };
 
-  const verdictPillColor =
-    decision.code === 'STRONG_BUY' || decision.code === 'GOOD_BUY'
-      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-      : decision.code === 'FAIR'
-      ? 'bg-amber-50 text-amber-800 border-amber-200'
-      : 'bg-rose-50 text-rose-700 border-rose-200';
+  const modalTravelMode: TravelMode =
+    transport === 'walk' || transport === 'bike' || transport === 'car' || transport === 'tuk'
+      ? transport
+      : 'car';
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-[#FAFAF8] flex items-center justify-center p-6">
+        <div className="editorial-card rounded-3xl p-8 max-w-md text-center space-y-3">
+          <h1 className="font-display text-2xl font-bold text-zinc-900">Unable to load live prices</h1>
+          <p className="text-base text-zinc-600">{loadError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!payload || !item) {
+    return (
+      <div className="min-h-screen bg-[#FAFAF8] flex flex-col items-center justify-center gap-4 p-6">
+        <MilaLogo />
+        <div className="inline-flex items-center gap-2 text-base text-zinc-500">
+          <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
+          Loading live verified Sri Lankan supermarket prices...
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAFAF8] text-zinc-900 pb-28 sm:pb-16">
-      {/* Minimal Header */}
-      <header className="sticky top-0 z-30 bg-[#FAFAF8]/90 backdrop-blur-xl border-b border-zinc-200/70">
-        <div className="max-w-4xl mx-auto px-5 sm:px-6 h-20 flex items-center justify-between gap-4">
+      {/* Minimal Sticky Header */}
+      <header className="sticky top-0 z-30 bg-[#FAFAF8]/92 backdrop-blur-xl border-b border-zinc-200/70">
+        <div className="max-w-5xl mx-auto px-5 sm:px-6 h-20 flex items-center justify-between gap-4">
           <button
             onClick={() => setActiveTab('prices')}
             className="text-left cursor-pointer focus:outline-none"
@@ -155,12 +297,11 @@ export default function App() {
             <MilaLogo />
           </button>
 
-          {/* Clean Desktop Nav */}
           <nav className="hidden md:flex items-center gap-2">
             {(
               [
-                { id: 'prices', label: 'Prices' },
-                { id: 'market', label: 'Market Index' },
+                { id: 'prices', label: 'Live Prices' },
+                { id: 'map', label: 'Nearby Map' },
                 { id: 'basket', label: 'Basket' },
               ] as const
             ).map((tab) => {
@@ -193,12 +334,12 @@ export default function App() {
             })}
           </nav>
 
-          {/* Exact Location Control */}
+          {/* Exact GPS & Location Control */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => setLocationModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white hover:bg-zinc-50 border border-zinc-200 text-sm font-medium text-zinc-800 shadow-2xs transition-colors cursor-pointer max-w-[175px] sm:max-w-[230px]"
-              title="Change or detect your exact location"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white hover:bg-zinc-50 border border-zinc-200 text-sm font-medium text-zinc-800 shadow-2xs transition-colors cursor-pointer max-w-[165px] sm:max-w-[230px]"
+              title="Change or detect your exact Sri Lankan location"
             >
               <MapPin
                 className={`w-4 h-4 shrink-0 ${
@@ -213,7 +354,7 @@ export default function App() {
               onClick={handleQuickGPS}
               disabled={quickLocating}
               className="p-2.5 rounded-full bg-white hover:bg-emerald-50 border border-zinc-200 text-emerald-800 transition-colors cursor-pointer"
-              title="Detect exact GPS location now"
+              title="Detect exact GPS location"
               aria-label="Detect exact GPS location"
             >
               {quickLocating ? (
@@ -226,8 +367,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Centered Editorial Canvas */}
-      <main className="max-w-4xl mx-auto px-5 sm:px-6 pt-8 sm:pt-10">
+      {/* Main Content */}
+      <main className="max-w-5xl mx-auto px-5 sm:px-6 pt-7 sm:pt-9">
         <AnimatePresence mode="wait">
           {activeTab === 'prices' && (
             <motion.div
@@ -236,26 +377,27 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.25 }}
-              className="space-y-9"
+              className="space-y-8"
             >
-              {/* Calm Search Trigger + Quick Picks */}
+              {/* Search Bar + Quick Essential Pills */}
               <div className="space-y-4">
                 <button
                   onClick={() => setItemModalOpen(true)}
                   className="w-full px-5 py-4 rounded-2xl bg-white border border-zinc-200/90 hover:border-zinc-300 shadow-[0_2px_10px_rgba(24,24,27,0.03)] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group"
                 >
                   <span className="flex items-center gap-3 text-base sm:text-lg text-zinc-400 group-hover:text-zinc-600">
-                    <Search className="w-5 h-5 text-zinc-400" />
-                    Search any essential like Garlic, Rice, Dhal, Coconut...
+                    <Search className="w-5 h-5 text-zinc-400 shrink-0" />
+                    Search Fresh Milk, Ambewela, Garlic, Red Dhal, Anchor...
                   </span>
-                  <span className="hidden sm:inline-block px-3 py-1 rounded-full bg-zinc-100 text-xs font-medium text-zinc-500">
-                    {GROCERY_ITEMS.length} items
+                  <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-xs font-semibold text-emerald-800 shrink-0">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {payload.totalVerifiedListings} live prices
                   </span>
                 </button>
 
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                  {QUICK_PICKS.map((id) => {
-                    const g = ITEM_MAP[id];
+                  {QUICK_ITEM_IDS.map((id) => {
+                    const g = payload.items.find((x) => x.id === id);
                     if (!g) return null;
                     const active = selectedItemId === id;
                     return (
@@ -279,123 +421,125 @@ export default function App() {
                       </button>
                     );
                   })}
+                  <button
+                    onClick={() => setItemModalOpen(true)}
+                    className="px-4 py-2 rounded-full text-sm sm:text-base font-medium whitespace-nowrap bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100/70 transition-colors cursor-pointer shrink-0"
+                  >
+                    All {payload.items.length} items
+                  </button>
                 </div>
               </div>
 
-              {/* Hero Essential Answer Card */}
+              {/* Clean Instant Answer Hero Card */}
               <motion.section
-                key={item.id}
+                key={`${item.id}-${selectedBrand}`}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.25 }}
+                transition={{ duration: 0.24 }}
                 className="editorial-card rounded-3xl p-6 sm:p-8 space-y-6"
               >
-                {/* Title Row + Pack Selector */}
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                   <div>
-                    <p className="text-sm font-medium text-zinc-500">{item.localName}</p>
+                    <p className="text-sm font-medium text-zinc-500">
+                      {item.localName} ({item.baseUnit} benchmark)
+                    </p>
                     <h1 className="font-display text-4xl sm:text-5xl font-bold text-zinc-900 mt-1">
-                      {item.name}
+                      {selectedBrand === 'ALL' ? item.name : `${selectedBrand} ${item.name}`}
                     </h1>
                   </div>
 
-                  {/* Simple Pack Size Pills */}
-                  <div className="inline-flex items-center p-1 bg-zinc-100 rounded-2xl self-start sm:self-auto">
-                    {item.packOptions.map((pack) => {
-                      const active = pack.id === activePack.id;
-                      return (
-                        <button
-                          key={pack.id}
-                          onClick={() =>
-                            setSelectedPackByItem((prev) => ({
-                              ...prev,
-                              [item.id]: pack.id,
-                            }))
-                          }
-                          className={`relative px-4 py-2 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                            active ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'
-                          }`}
-                        >
-                          {active && (
-                            <motion.span
-                              layoutId="packSelectorPill"
-                              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                              className="absolute inset-0 bg-white rounded-xl shadow-xs"
-                            />
-                          )}
-                          <span className="relative z-10">{pack.label}</span>
-                        </button>
-                      );
-                    })}
+                  <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-emerald-50 border border-emerald-200/90 text-sm font-semibold text-emerald-900 self-start sm:self-auto">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                    <span>{formatRelativeVerifiedTime(payload.generatedAt)}</span>
                   </div>
                 </div>
 
-                {/* Crystal-Clear Instant Answer */}
-                <div className="pt-6 border-t border-zinc-100 grid grid-cols-1 sm:grid-cols-2 gap-6 items-center">
-                  <div className="flex items-center gap-4">
-                    <SupermarketLogo id={cheapestSnap.supermarketId} size="lg" />
-                    <div>
-                      <div className="text-sm text-zinc-500">
-                        Lowest today at {SUPERMARKET_MAP[cheapestSnap.supermarketId].name}
-                      </div>
-                      <div className="font-display text-4xl font-bold text-emerald-800 mt-0.5 leading-none">
-                        <AnimatedPrice value={cheapestSnap.packPrice} />
-                      </div>
-                      <div className="text-sm text-zinc-500 mt-1.5">
-                        Save up to {formatLkr(maxSave)} over the highest shelf price
+                {cheapestListing ? (
+                  <div className="pt-6 border-t border-zinc-100 grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+                    <div className="flex items-center gap-4">
+                      <SupermarketLogo id={cheapestListing.supermarketId} size="lg" />
+                      <div>
+                        <div className="text-sm text-zinc-500">
+                          Lowest verified at {SUPERMARKET_MAP[cheapestListing.supermarketId].name}
+                        </div>
+                        <div className="font-display text-4xl font-bold text-emerald-800 mt-0.5 leading-none">
+                          <AnimatedPrice value={cheapestListing.shelfPrice} />
+                        </div>
+                        <div className="text-sm text-zinc-600 mt-1.5 flex items-center gap-2 flex-wrap">
+                          <span>
+                            {cheapestListing.brand} ({cheapestListing.packLabel})
+                          </span>
+                          <a
+                            href={cheapestListing.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-emerald-800 font-semibold hover:underline"
+                          >
+                            Check source
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="sm:border-l sm:border-zinc-100 sm:pl-6 space-y-2.5">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <span
-                        className={`px-3.5 py-1 rounded-full text-sm font-semibold border ${verdictPillColor}`}
-                      >
-                        {decision.shortTag}
-                      </span>
+                    <div className="md:border-l md:border-zinc-100 md:pl-6 space-y-2.5">
+                      {bestNearbyCandidate && (
+                        <p className="text-base text-zinc-600 leading-relaxed">
+                          From <strong className="text-zinc-900">{location.label}</strong>,{' '}
+                          <strong className="text-zinc-900">
+                            {SUPERMARKET_MAP[bestNearbyCandidate.supermarketId].name}
+                          </strong>{' '}
+                          ({bestNearbyCandidate.distanceKm} km away) gives the lowest true total at{' '}
+                          <strong className="text-zinc-900">
+                            {formatLkr(bestNearbyCandidate.grandTotal)}
+                          </strong>{' '}
+                          including round trip travel.
+                        </p>
+                      )}
+                      {maxUnitSpread > 0 && (
+                        <div className="text-sm text-emerald-800 font-medium">
+                          Live spread across brands and chains is {formatLkr(maxUnitSpread)} per {item.baseUnit} today.
+                        </div>
+                      )}
                     </div>
-                    <p className="text-base text-zinc-600 leading-relaxed">
-                      From <strong className="text-zinc-900">{location.label}</strong>,{' '}
-                      <strong className="text-zinc-900">
-                        {SUPERMARKET_MAP[bestNearbySnap.supermarketId].name}
-                      </strong>{' '}
-                      is {bestNearbySnap.distanceKm} km away and gives the best overall value today.
-                    </p>
                   </div>
-                </div>
+                ) : (
+                  <div className="pt-6 border-t border-zinc-100 text-base text-zinc-500">
+                    No active live listings matched this filter today.
+                  </div>
+                )}
               </motion.section>
 
-              {/* Clean Supermarket Price List */}
-              <StorePriceList
+              {/* Brand Selector + Verified Supermarket Comparison List */}
+              <LiveBrandPriceList
                 item={item}
-                snapshots={snapshots}
-                packLabel={activePack.label}
-                travelMode={travelMode}
-                sortByNetCost={sortByNetCost}
-                onToggleSortByNetCost={() => setSortByNetCost((v) => !v)}
-                onAddToBasket={handleToggleBasket}
-                inBasket={isInBasket}
+                selectedBrand={selectedBrand}
+                onSelectBrand={setSelectedBrand}
+                userLocation={location}
+                transport={transport}
+                benchmarks={payload.fuelAndRideBenchmarks}
+                liveSupermarkets={payload.liveSupermarkets}
+                offlineSupermarkets={payload.offlineOrAuthSupermarkets}
+                onAddListingToBasket={handleAddListingToBasket}
+                basketKeys={basketKeys}
               />
 
-              {/* Progressive Disclosure: Dig Deeper Section */}
+              {/* Progressive Disclosure: Dig Deeper Controls */}
               <section className="space-y-4 pt-2">
                 <div className="px-1">
                   <h2 className="font-display text-2xl font-bold text-zinc-900">
-                    Dig deeper into {item.name}
+                    Dig deeper
                   </h2>
                   <p className="text-sm text-zinc-500 mt-0.5">
-                    Open charts and timing advice whenever you want more detail
+                    Explore the interactive supermarket map, travel calculator, or brand spread audit
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <button
-                    onClick={() =>
-                      setDeepPanel(deepPanel === 'trends' ? 'none' : 'trends')
-                    }
+                    onClick={() => setDeepPanel(deepPanel === 'trip' ? 'none' : 'trip')}
                     className={`p-5 rounded-3xl border text-left transition-all flex items-center justify-between gap-4 cursor-pointer ${
-                      deepPanel === 'trends'
+                      deepPanel === 'trip'
                         ? 'bg-zinc-900 text-white border-zinc-900 shadow-md'
                         : 'bg-white text-zinc-900 border-zinc-200 hover:border-zinc-300'
                     }`}
@@ -403,39 +547,39 @@ export default function App() {
                     <div className="flex items-center gap-3.5">
                       <span
                         className={`p-3 rounded-2xl ${
-                          deepPanel === 'trends'
+                          deepPanel === 'trip'
                             ? 'bg-white/10 text-emerald-300'
                             : 'bg-zinc-100 text-zinc-700'
                         }`}
                       >
-                        <TrendingUp className="w-5 h-5" />
+                        <Calculator className="w-5 h-5" />
                       </span>
                       <div>
                         <div className="text-base font-semibold">
-                          Price history and forecast
+                          Map and trip cost calculator
                         </div>
                         <div
                           className={`text-sm mt-0.5 ${
-                            deepPanel === 'trends' ? 'text-zinc-300' : 'text-zinc-500'
+                            deepPanel === 'trip' ? 'text-zinc-300' : 'text-zinc-500'
                           }`}
                         >
-                          Up to 1 year trends and 14 day outlook
+                          Petrol 92, motorbike, car, PickMe, Uber
                         </div>
                       </div>
                     </div>
                     <ChevronDown
                       className={`w-5 h-5 shrink-0 transition-transform ${
-                        deepPanel === 'trends' ? 'rotate-180 text-white' : 'text-zinc-400'
+                        deepPanel === 'trip' ? 'rotate-180 text-white' : 'text-zinc-400'
                       }`}
                     />
                   </button>
 
                   <button
                     onClick={() =>
-                      setDeepPanel(deepPanel === 'timing' ? 'none' : 'timing')
+                      setDeepPanel(deepPanel === 'insights' ? 'none' : 'insights')
                     }
                     className={`p-5 rounded-3xl border text-left transition-all flex items-center justify-between gap-4 cursor-pointer ${
-                      deepPanel === 'timing'
+                      deepPanel === 'insights'
                         ? 'bg-zinc-900 text-white border-zinc-900 shadow-md'
                         : 'bg-white text-zinc-900 border-zinc-200 hover:border-zinc-300'
                     }`}
@@ -443,62 +587,75 @@ export default function App() {
                     <div className="flex items-center gap-3.5">
                       <span
                         className={`p-3 rounded-2xl ${
-                          deepPanel === 'timing'
+                          deepPanel === 'insights'
                             ? 'bg-white/10 text-amber-300'
                             : 'bg-zinc-100 text-zinc-700'
                         }`}
                       >
-                        <Compass className="w-5 h-5" />
+                        <BarChart3 className="w-5 h-5" />
                       </span>
                       <div>
                         <div className="text-base font-semibold">
-                          Should you buy now?
+                          Brand spread and fact check
                         </div>
                         <div
                           className={`text-sm mt-0.5 ${
-                            deepPanel === 'timing' ? 'text-zinc-300' : 'text-zinc-500'
+                            deepPanel === 'insights' ? 'text-zinc-300' : 'text-zinc-500'
                           }`}
                         >
-                          90 day gauge and market outlook
+                          Visual comparison, history, 3 layer audit
                         </div>
                       </div>
                     </div>
                     <ChevronDown
                       className={`w-5 h-5 shrink-0 transition-transform ${
-                        deepPanel === 'timing' ? 'rotate-180 text-white' : 'text-zinc-400'
+                        deepPanel === 'insights' ? 'rotate-180 text-white' : 'text-zinc-400'
                       }`}
                     />
                   </button>
                 </div>
 
                 <AnimatePresence mode="wait">
-                  {deepPanel === 'trends' && (
+                  {deepPanel === 'trip' && (
                     <motion.div
-                      key="panel-trends"
+                      key="panel-trip"
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: -8 }}
                       transition={{ duration: 0.25 }}
+                      className="space-y-5"
                     >
-                      <PriceHistoryChart
-                        item={item}
-                        packId={activePack.id}
-                        packLabel={activePack.label}
+                      <SupermarketMap
+                        userLocation={location}
+                        stores={mapPoints}
+                        selectedStoreId={selectedMapStore}
+                        onSelectStore={setSelectedMapStore}
+                      />
+                      <TripCostCalculator
+                        userLocation={location}
+                        candidates={tripCandidates}
+                        benchmarks={payload.fuelAndRideBenchmarks}
+                        transport={transport}
+                        onChangeTransport={setTransport}
+                        selectedStoreId={selectedMapStore}
+                        onSelectStore={setSelectedMapStore}
                       />
                     </motion.div>
                   )}
 
-                  {deepPanel === 'timing' && (
+                  {deepPanel === 'insights' && (
                     <motion.div
-                      key="panel-timing"
+                      key="panel-insights"
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: -8 }}
                       transition={{ duration: 0.25 }}
                     >
-                      <BuyVerdictCard
-                        decision={decision}
-                        packLabel={activePack.label}
+                      <PriceInsightsPanel
+                        item={item}
+                        selectedBrand={selectedBrand}
+                        generatedAt={payload.generatedAt}
+                        history={history}
                       />
                     </motion.div>
                   )}
@@ -507,36 +664,98 @@ export default function App() {
             </motion.div>
           )}
 
-          {activeTab === 'market' && (
-            <MarketOverviewTab key="tab-market" onSelectItem={handleSelectItem} />
+          {activeTab === 'map' && (
+            <motion.div
+              key="tab-map"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.25 }}
+              className="space-y-6"
+            >
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-3xl sm:text-4xl font-bold text-zinc-900">
+                    Supermarkets near {location.label}
+                  </h1>
+                  <p className="text-base text-zinc-600 mt-1">
+                    Showing live {selectedBrand === 'ALL' ? item.name : `${selectedBrand} ${item.name}`} prices and round trip travel costs from your exact location
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedBrand !== 'ALL' && (
+                    <button
+                      onClick={() => setSelectedBrand('ALL')}
+                      className="px-3.5 py-2 rounded-full bg-emerald-50 border border-emerald-200 text-sm font-semibold text-emerald-900 cursor-pointer"
+                    >
+                      Brand: {selectedBrand} (Clear)
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setItemModalOpen(true)}
+                    className="px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-300 text-sm font-semibold text-zinc-800 cursor-pointer"
+                  >
+                    Item: {item.name}
+                  </button>
+                  <button
+                    onClick={() => setLocationModalOpen(true)}
+                    className="px-4 py-2 rounded-full bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <MapPin className="w-4 h-4" />
+                    Change location
+                  </button>
+                </div>
+              </div>
+
+              <SupermarketMap
+                userLocation={location}
+                stores={mapPoints}
+                selectedStoreId={selectedMapStore}
+                onSelectStore={setSelectedMapStore}
+              />
+
+              <TripCostCalculator
+                userLocation={location}
+                candidates={tripCandidates}
+                benchmarks={payload.fuelAndRideBenchmarks}
+                transport={transport}
+                onChangeTransport={setTransport}
+                selectedStoreId={selectedMapStore}
+                onSelectStore={setSelectedMapStore}
+              />
+            </motion.div>
           )}
 
           {activeTab === 'basket' && (
-            <BasketOptimizerTab
+            <LiveBasketTab
               key="tab-basket"
               entries={basket}
+              items={payload.items}
+              liveSupermarkets={payload.liveSupermarkets}
+              userLocation={location}
+              transport={transport}
+              benchmarks={payload.fuelAndRideBenchmarks}
               onUpdateQty={handleUpdateBasketQty}
               onRemove={handleRemoveBasketItem}
-              onAddQuickItem={handleToggleBasket}
-              location={location}
-              travelMode={travelMode}
               onOpenLocationModal={() => setLocationModalOpen(true)}
+              onQuickAddItem={handleQuickAddItem}
             />
           )}
         </AnimatePresence>
 
         <footer className="mt-16 pt-6 border-t border-zinc-200/70 text-center text-sm text-zinc-400">
-          Mila tracks everyday Sri Lankan supermarket prices across Keells, Cargills Food City, Lanka Sathosa, SPAR, Glomark, LAUGFS Super, and Arpico Supercentre.
+          Mila mechanically verifies live prices from Cargills Online, SPAR2U, Softlogic Glomark, and MyArpico. Chains without open online catalogs are shown honestly without estimates.
         </footer>
       </main>
 
-      {/* Clean Mobile Bottom Bar */}
+      {/* Mobile Bottom Nav */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xl border-t border-zinc-200 px-4 py-2.5">
         <div className="max-w-md mx-auto grid grid-cols-3 gap-2">
           {(
             [
               { id: 'prices', label: 'Prices', icon: Tag },
-              { id: 'market', label: 'Market', icon: BarChart3 },
+              { id: 'map', label: 'Nearby Map', icon: MapIcon },
               { id: 'basket', label: 'Basket', icon: ShoppingBasket },
             ] as const
           ).map((tab) => {
@@ -566,9 +785,10 @@ export default function App() {
       </nav>
 
       {/* Modals */}
-      <ItemPickerModal
+      <LiveItemPickerModal
         open={itemModalOpen}
         onClose={() => setItemModalOpen(false)}
+        items={payload.items}
         selectedItemId={selectedItemId}
         onSelect={handleSelectItem}
       />
@@ -578,8 +798,8 @@ export default function App() {
         onClose={() => setLocationModalOpen(false)}
         currentLocation={location}
         onSelectLocation={setLocation}
-        travelMode={travelMode}
-        onSelectTravelMode={setTravelMode}
+        travelMode={modalTravelMode}
+        onSelectTravelMode={(m) => setTransport(m)}
       />
     </div>
   );
