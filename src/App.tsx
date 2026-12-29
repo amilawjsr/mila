@@ -19,20 +19,36 @@ import {
   ShoppingBag,
   Compass,
 } from 'lucide-react';
-import { PRESET_LOCATIONS, findNearestBranch } from './data/branches';
+import { PRESET_LOCATIONS } from './data/branches';
 import { SUPERMARKETS, SUPERMARKET_MAP } from './data/supermarkets';
 import { formatLkr } from './utils/analytics';
+import {
+  findClosestChainBranch,
+  getBranchesSnapshot,
+  loadAllSriLankaBranches,
+  type IslandBranch,
+} from './utils/branchStore';
 import {
   findBestStoreMatchForListItem,
   semanticSearchCatalog,
 } from './utils/semanticSearch';
-import { detectExactBrowserLocation } from './utils/locationService';
+import {
+  detectExactBrowserLocation,
+  loadSavedLocation,
+  saveLocation,
+} from './utils/locationService';
 import { MilaLogo } from './components/MilaLogo';
 import { SupermarketLogo } from './components/SupermarketLogo';
-import { AnimatedPrice } from './components/AnimatedNumber';
 import { WelcomeSpotlight } from './components/WelcomeSpotlight';
 import { NearbyExplorer } from './components/NearbyExplorer';
 import { PriceComparisonVisual } from './components/PriceComparisonVisual';
+import {
+  TravelPreferenceBar,
+  computeTravelEstimate,
+  loadTravelProfile,
+  saveTravelProfile,
+  type TravelProfile,
+} from './components/TravelPreferenceBar';
 import {
   GoVsOrderPlanner,
   type StoreRoutineInput,
@@ -43,7 +59,7 @@ import type {
   FullCatalogPayload,
   ShoppingListItem,
 } from './types/catalog';
-import type { SupermarketId, TravelMode, UserLocation } from './types/market';
+import type { SupermarketId, UserLocation } from './types/market';
 
 type AppView = 'search' | 'nearby' | 'plan';
 
@@ -79,6 +95,7 @@ function formatVerifiedStamp(iso: string): string {
 
 export default function App() {
   const [catalog, setCatalog] = useState<FullCatalogPayload | null>(null);
+  const [allBranches, setAllBranches] = useState<IslandBranch[]>(() => getBranchesSnapshot());
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [showWelcome, setShowWelcome] = useState<boolean>(true);
@@ -88,26 +105,46 @@ export default function App() {
   const [expandedStore, setExpandedStore] = useState<SupermarketId | null>(null);
   const [showInlinePlanner, setShowInlinePlanner] = useState<boolean>(false);
 
-  const [location, setLocation] = useState<UserLocation>(PRESET_LOCATIONS[1]);
-  const [modalTravelMode, setModalTravelMode] = useState<TravelMode>('car');
+  const [location, setLocationState] = useState<UserLocation>(
+    () => loadSavedLocation() || PRESET_LOCATIONS[1]
+  );
+  const [travelProfile, setTravelProfileState] = useState<TravelProfile>(() =>
+    loadTravelProfile()
+  );
   const [locationModalOpen, setLocationModalOpen] = useState<boolean>(false);
   const [quickLocating, setQuickLocating] = useState<boolean>(false);
 
   const [shoppingList, setShoppingList] = useState<ShoppingListItem[]>([]);
 
+  const setLocation = (next: UserLocation) => {
+    setLocationState(next);
+    saveLocation(next);
+  };
+
+  const setTravelProfile = (next: TravelProfile) => {
+    setTravelProfileState(next);
+    saveTravelProfile(next);
+  };
+
+  // Load 10,303 verified products AND complete 1,000+ islandwide Sri Lankan branch database on startup
   useEffect(() => {
-    fetch('./data/catalog.json', { cache: 'no-cache' })
-      .then((res) => {
+    Promise.all([
+      fetch('./data/catalog.json', { cache: 'no-cache' }).then((res) => {
         if (!res.ok) throw new Error('Could not load verified supermarket catalog');
-        return res.json();
+        return res.json() as Promise<FullCatalogPayload>;
+      }),
+      loadAllSriLankaBranches(),
+    ])
+      .then(([cat, branches]) => {
+        setCatalog(cat);
+        setAllBranches(branches);
       })
-      .then((data: FullCatalogPayload) => setCatalog(data))
       .catch((err) =>
         setLoadError(err instanceof Error ? err.message : 'Unable to load catalog')
       );
   }, []);
 
-  // Keyboard shortcut: Cmd/Ctrl + K summons the Spotlight composer anytime
+  // Keyboard shortcut: Cmd/Ctrl + K summons Spotlight
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -119,7 +156,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Live semantic search across all 10,303 products
   const rawHits = useMemo(() => {
     if (!catalog || !query.trim()) return [];
     return semanticSearchCatalog(catalog.products, query, 180);
@@ -153,16 +189,21 @@ export default function App() {
           return a.p - b.p;
         });
 
-      const nearest = findNearestBranch(storeId, location.lat, location.lng);
+      const nearest = findClosestChainBranch(storeId, location.lat, location.lng, allBranches);
+      const driveMin = Math.max(3, Math.round(nearest.km * 3));
+      const travel = computeTravelEstimate(nearest.km, driveMin, travelProfile);
+
       return {
         supermarketId: storeId,
         best: storeProds[0] || null,
         products: storeProds,
         distanceKm: nearest.km,
-        branchName: nearest.branch.branchName,
+        branchName: nearest.branch.name,
+        travelCost: travel.travelCostLkr,
+        routineMinutes: travel.totalRoutineMinutes,
       };
     });
-  }, [catalog, filteredProducts, location]);
+  }, [catalog, filteredProducts, location, allBranches, travelProfile]);
 
   const availableStores = useMemo(
     () =>
@@ -183,11 +224,6 @@ export default function App() {
   );
 
   const bestStoreOverall = availableStores[0] || null;
-  const highestStoreOverall = availableStores[availableStores.length - 1] || null;
-  const priceSpread =
-    bestStoreOverall && highestStoreOverall
-      ? highestStoreOverall.best!.p - bestStoreOverall.best!.p
-      : 0;
 
   const { routineInputs, routineContextLabel } = useMemo(() => {
     if (!catalog) {
@@ -225,7 +261,7 @@ export default function App() {
       const totalQty = shoppingList.reduce((sum, i) => sum + i.qty, 0);
       return {
         routineInputs: inputs,
-        routineContextLabel: `your ${totalQty} item shopping list`,
+        routineContextLabel: `your ${totalQty} item shopping set`,
       };
     }
 
@@ -287,7 +323,7 @@ export default function App() {
   const handleQuickGPS = async () => {
     setQuickLocating(true);
     try {
-      const exact = await detectExactBrowserLocation();
+      const { location: exact } = await detectExactBrowserLocation();
       setLocation(exact);
     } catch {
       setLocationModalOpen(true);
@@ -324,7 +360,6 @@ export default function App() {
 
   const verifiedLabel = formatVerifiedStamp(catalog.verifiedAt);
 
-  // Stage 1: Visually magnetic Spotlight Welcome Composer
   if (showWelcome) {
     return (
       <>
@@ -364,8 +399,6 @@ export default function App() {
           onClose={() => setLocationModalOpen(false)}
           currentLocation={location}
           onSelectLocation={setLocation}
-          travelMode={modalTravelMode}
-          onSelectTravelMode={setModalTravelMode}
         />
       </>
     );
@@ -388,7 +421,6 @@ export default function App() {
             <MilaLogo />
           </button>
 
-          {/* Clean 3-Destination Navigation (Desktop) */}
           <nav className="hidden md:flex items-center gap-1.5">
             {(
               [
@@ -426,7 +458,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Location Pill + Live GPS Button */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => setLocationModalOpen(true)}
@@ -469,9 +500,9 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.22 }}
-              className="space-y-8"
+              className="space-y-7"
             >
-              {/* Search Box */}
+              {/* Search Bar */}
               <section className="space-y-4">
                 <div className="flex flex-wrap items-end justify-between gap-3">
                   <div>
@@ -492,7 +523,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-300 text-sm font-medium text-zinc-800 cursor-pointer"
                   >
                     <Compass className="w-4 h-4 text-emerald-700" />
-                    Find supermarkets nearby
+                    Supermarkets nearby
                   </button>
                 </div>
 
@@ -536,14 +567,14 @@ export default function App() {
                 </div>
               </section>
 
-              {/* Shopping List Strip */}
+              {/* Multi-Product Set / Shopping List Strip */}
               {shoppingList.length > 0 && (
                 <section className="editorial-card rounded-3xl p-5 bg-emerald-50/40 border-emerald-200/90 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <ShoppingBag className="w-5 h-5 text-emerald-800" />
                       <span className="text-base font-semibold text-zinc-900">
-                        Your shopping list ({totalListQty} {totalListQty === 1 ? 'item' : 'items'})
+                        Your product set ({totalListQty} {totalListQty === 1 ? 'item' : 'items'})
                       </span>
                     </div>
 
@@ -552,7 +583,7 @@ export default function App() {
                       className="px-4 py-2 rounded-full bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Route className="w-4 h-4" />
-                      Calculate full trip and map
+                      Compare full set and trip cost
                     </button>
                   </div>
 
@@ -597,9 +628,10 @@ export default function App() {
                 </section>
               )}
 
-              {/* Comparison Results */}
+              {/* Search Results */}
               {query.trim() ? (
                 <section className="space-y-6">
+                  {/* Brand Filter Chips */}
                   {availableBrands.length > 1 && (
                     <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                       <button
@@ -628,36 +660,88 @@ export default function App() {
                     </div>
                   )}
 
-                  {bestStoreOverall ? (
-                    <div className="editorial-card rounded-3xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                      <div className="flex items-center gap-4">
-                        <SupermarketLogo id={bestStoreOverall.supermarketId} size="lg" />
+                  {/* TOP ALL-SUPERMARKET PRICE SNAPSHOT CARD (Shows ALL supermarkets right at the top!) */}
+                  {availableStores.length > 0 ? (
+                    <div className="editorial-card rounded-3xl p-5 sm:p-6 space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <div className="text-sm text-zinc-500">
-                            Lowest verified for {brandFilter === 'ALL' ? query.trim() : `${brandFilter} ${query.trim()}`}
-                          </div>
-                          <div className="font-display text-3xl sm:text-4xl font-bold text-emerald-800 mt-0.5 leading-none">
-                            <AnimatedPrice value={bestStoreOverall.best!.p} />
-                          </div>
-                          <div className="text-sm text-zinc-700 mt-1.5 flex items-center gap-2 flex-wrap">
-                            <span className="font-medium">{bestStoreOverall.best!.t}</span>
-                            {priceSpread > 0 && (
-                              <span className="text-emerald-800 font-semibold">
-                                (saves {formatLkr(priceSpread)} over highest chain)
-                              </span>
-                            )}
+                            All live supermarket prices for{' '}
+                            <strong className="text-zinc-900">
+                              {brandFilter === 'ALL' ? query.trim() : `${brandFilter} ${query.trim()}`}
+                            </strong>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                         <button
                           onClick={() => setShowInlinePlanner((v) => !v)}
-                          className="px-5 py-3 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                          className="px-4 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <Route className="w-4 h-4" />
-                          {showInlinePlanner ? 'Hide route and trip cost' : 'Go and buy vs order online'}
+                          {showInlinePlanner ? 'Hide map and delivery comparison' : 'Show map and Go vs Order'}
                         </button>
+                      </div>
+
+                      {/* Side-by-Side All Supermarkets Top Price Strip */}
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        {storeResults.map((row) => {
+                          const store = SUPERMARKET_MAP[row.supermarketId];
+                          const isBest =
+                            bestStoreOverall?.supermarketId === row.supermarketId &&
+                            row.best !== null;
+                          return (
+                            <button
+                              key={row.supermarketId}
+                              type="button"
+                              onClick={() =>
+                                row.best &&
+                                setExpandedStore((curr) =>
+                                  curr === row.supermarketId ? null : row.supermarketId
+                                )
+                              }
+                              className={`text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2.5 ${
+                                isBest
+                                  ? 'bg-emerald-50/55 border-emerald-300 shadow-2xs'
+                                  : row.best
+                                  ? 'bg-[#FAFAF8] border-zinc-200/90 hover:border-zinc-300'
+                                  : 'bg-zinc-50 border-zinc-200/60 opacity-75'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <SupermarketLogo id={row.supermarketId} size="sm" />
+                                {isBest && (
+                                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-900">
+                                    Lowest
+                                  </span>
+                                )}
+                              </div>
+
+                              <div>
+                                <div className="text-xs font-medium text-zinc-500 truncate">
+                                  {store.shortName} ({row.distanceKm} km)
+                                </div>
+                                {row.best ? (
+                                  <>
+                                    <div
+                                      className={`font-display text-2xl font-bold tabular-nums leading-tight mt-0.5 ${
+                                        isBest ? 'text-emerald-800' : 'text-zinc-900'
+                                      }`}
+                                    >
+                                      {formatLkr(row.best.p)}
+                                    </div>
+                                    <div className="text-xs font-medium text-amber-700 mt-0.5 tabular-nums">
+                                      Travel +{formatLkr(row.travelCost)}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="text-sm font-semibold text-zinc-400 mt-1">
+                                    Not listed today
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   ) : (
@@ -677,6 +761,16 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* Quick 1-Tap Guided Travel Ask (Mode -> Petrol/Diesel -> km/L or Default!) */}
+                  {availableStores.length > 0 && (
+                    <TravelPreferenceBar
+                      profile={travelProfile}
+                      onChange={setTravelProfile}
+                      defaultOpen={false}
+                    />
+                  )}
+
+                  {/* Inline Map & Go vs Order Comparison */}
                   <AnimatePresence>
                     {showInlinePlanner && availableStores.length > 0 && (
                       <motion.div
@@ -687,7 +781,10 @@ export default function App() {
                       >
                         <GoVsOrderPlanner
                           catalog={catalog}
+                          allBranches={allBranches}
                           userLocation={location}
+                          travelProfile={travelProfile}
+                          onChangeTravelProfile={setTravelProfile}
                           storeInputs={routineInputs}
                           contextLabel={routineContextLabel}
                           onOpenLocationModal={() => setLocationModalOpen(true)}
@@ -696,6 +793,7 @@ export default function App() {
                     )}
                   </AnimatePresence>
 
+                  {/* Product Price at a Glance Visual Bars */}
                   {availableStores.length >= 2 && (
                     <PriceComparisonVisual
                       queryLabel={
@@ -715,6 +813,7 @@ export default function App() {
                     />
                   )}
 
+                  {/* Detailed Expandable Supermarket Rows */}
                   {availableStores.length > 0 && (
                     <div className="editorial-card rounded-3xl overflow-hidden divide-y divide-zinc-100">
                       {availableStores.map((row, idx) => {
@@ -759,7 +858,7 @@ export default function App() {
                                       </span>
                                     </span>
                                     <span className="text-amber-700 font-medium tabular-nums">
-                                      Est. travel +{formatLkr(Math.round((row.distanceKm * 2 / catalog.benchmarks.defaultCarKmPerLitre) * catalog.benchmarks.petrol92LkrPerLitre))}
+                                      Travel +{formatLkr(row.travelCost)}
                                     </span>
                                     <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                                       <ShieldCheck className="w-3.5 h-3.5" />
@@ -771,7 +870,7 @@ export default function App() {
 
                               <div className="flex items-center gap-2 sm:gap-4 shrink-0">
                                 <div className="text-right">
-                                  <div className="font-display text-xl sm:text-[26px] font-bold text-zinc-900 leading-none tabular-nums">
+                                  <div className="font-display text-xl sm:text-[26px] font-bold text-emerald-800 leading-none tabular-nums">
                                     {formatLkr(best.p)}
                                   </div>
                                   <div className="text-xs sm:text-sm text-zinc-500 mt-1 tabular-nums">
@@ -807,7 +906,7 @@ export default function App() {
                                       <span className="text-xs text-zinc-500">{verifiedLabel}</span>
                                     </div>
 
-                                    {row.products.slice(0, 14).map((prod, pIdx) => {
+                                    {row.products.slice(0, 16).map((prod, pIdx) => {
                                       const pid = `${prod.b || 'any'}::${prod.t.toLowerCase()}`;
                                       const added = listIds.has(pid);
                                       return (
@@ -863,11 +962,11 @@ export default function App() {
                                             >
                                               {added ? (
                                                 <>
-                                                  <Check className="w-3.5 h-3.5" /> In list
+                                                  <Check className="w-3.5 h-3.5" /> In set
                                                 </>
                                               ) : (
                                                 <>
-                                                  <Plus className="w-3.5 h-3.5" /> Add to list
+                                                  <Plus className="w-3.5 h-3.5" /> Add to set
                                                 </>
                                               )}
                                             </button>
@@ -922,7 +1021,12 @@ export default function App() {
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                       {offlineSupermarkets.map((s) => {
-                        const nearest = findNearestBranch(s.id, location.lat, location.lng);
+                        const nearest = findClosestChainBranch(
+                          s.id,
+                          location.lat,
+                          location.lng,
+                          allBranches
+                        );
                         const info = catalog.unavailableOnline[s.id];
                         return (
                           <div
@@ -937,7 +1041,7 @@ export default function App() {
                                     {s.name}
                                   </div>
                                   <div className="text-xs text-zinc-500 tabular-nums">
-                                    {nearest.km} km ({nearest.branch.branchName})
+                                    {nearest.km} km ({nearest.branch.name})
                                   </div>
                                 </div>
                               </div>
@@ -978,7 +1082,9 @@ export default function App() {
           {view === 'nearby' && (
             <NearbyExplorer
               key="view-nearby"
+              allBranches={allBranches}
               userLocation={location}
+              onSelectLocation={setLocation}
               onOpenLocationModal={() => setLocationModalOpen(true)}
               onQuickGPS={handleQuickGPS}
               quickLocating={quickLocating}
@@ -999,7 +1105,7 @@ export default function App() {
                 <div className="editorial-card rounded-3xl p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-base font-semibold text-zinc-900">
-                      Planning full trip for {totalListQty} selected {totalListQty === 1 ? 'item' : 'items'}
+                      Your product set ({totalListQty} {totalListQty === 1 ? 'item' : 'items'})
                     </div>
                     <button
                       onClick={() => setView('search')}
@@ -1031,7 +1137,10 @@ export default function App() {
 
               <GoVsOrderPlanner
                 catalog={catalog}
+                allBranches={allBranches}
                 userLocation={location}
+                travelProfile={travelProfile}
+                onChangeTravelProfile={setTravelProfile}
                 storeInputs={routineInputs}
                 contextLabel={routineContextLabel}
                 onOpenLocationModal={() => setLocationModalOpen(true)}
@@ -1083,14 +1192,12 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Location Modal */}
+      {/* Location Modal with GPS, IP Fallback, Street Search & Tap-on-Map Pin */}
       <LocationModal
         open={locationModalOpen}
         onClose={() => setLocationModalOpen(false)}
         currentLocation={location}
         onSelectLocation={setLocation}
-        travelMode={modalTravelMode}
-        onSelectTravelMode={setModalTravelMode}
       />
     </div>
   );
