@@ -11,15 +11,17 @@ import {
   Compass,
   Loader2,
   Check,
+  ShoppingBag,
 } from 'lucide-react';
-import { SUPERMARKET_MAP } from '../data/supermarkets';
 import { formatLkr } from '../utils/analytics';
 import { semanticSearchCatalog } from '../utils/semanticSearch';
+import { groupSearchHitsToProducts } from '../utils/productGrouper';
 import { MilaLogo } from './MilaLogo';
 import { SupermarketLogo } from './SupermarketLogo';
+import { ProductVisual } from './ProductVisual';
 import type {
-  CatalogProduct,
   FullCatalogPayload,
+  ProductGroup,
   ShoppingListItem,
 } from '../types/catalog';
 import type { UserLocation } from '../types/market';
@@ -31,7 +33,8 @@ interface WelcomeSpotlightProps {
   onQuickGPS: () => void;
   onOpenLocationModal: () => void;
   shoppingList: ShoppingListItem[];
-  onAddProduct: (prod: CatalogProduct) => void;
+  onAddGroup: (group: ProductGroup) => void;
+  onInspectGroup: (group: ProductGroup, searchTerm: string) => void;
   onRemoveListItem: (id: string) => void;
   onStartCompare: (searchQuery: string) => void;
   onSkipToSite: () => void;
@@ -56,7 +59,8 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
   onQuickGPS,
   onOpenLocationModal,
   shoppingList,
-  onAddProduct,
+  onAddGroup,
+  onInspectGroup,
   onRemoveListItem,
   onStartCompare,
   onSkipToSite,
@@ -67,24 +71,10 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const suggestions = useMemo(() => {
+  const groupedSuggestions = useMemo(() => {
     if (!input.trim()) return [];
-    const hits = semanticSearchCatalog(catalog.products, input, 32);
-    // Surface up to 6 distinct crisp product matches across supermarkets
-    const picked: Array<{ prod: CatalogProduct; lowestAcross: number; storesCount: number }> = [];
-    const seenTitle = new Set<string>();
-    for (const h of hits) {
-      const norm = h.product.t.toLowerCase();
-      if (seenTitle.has(norm)) continue;
-      seenTitle.add(norm);
-      picked.push({
-        prod: h.product,
-        lowestAcross: h.product.p,
-        storesCount: 1,
-      });
-      if (picked.length >= 6) break;
-    }
-    return picked;
+    const hits = semanticSearchCatalog(catalog.products, input, 80);
+    return groupSearchHitsToProducts(hits, 'relevance').slice(0, 6);
   }, [catalog.products, input]);
 
   const selectedIds = useMemo(() => new Set(shoppingList.map((s) => s.id)), [shoppingList]);
@@ -147,17 +137,17 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-zinc-200/90 shadow-2xs text-sm text-zinc-600">
               <ShieldCheck className="w-4 h-4 text-emerald-700" />
               <span>
-                <strong className="text-zinc-900">{catalog.totalProducts.toLocaleString()}</strong> live Sri Lankan prices
+                <strong className="text-zinc-900">{catalog.totalProducts.toLocaleString()}</strong> live Sri Lankan products
               </span>
-              <span className="hidden sm:inline text-zinc-400">({verifiedLabel})</span>
+              <span className="hidden sm:inline text-zinc-400">{verifiedLabel}</span>
             </div>
 
             <h1 className="font-display text-4xl sm:text-6xl font-bold text-zinc-900 leading-[1.08]">
-              Know the real price before you go.
+              Pick your products first. Compare stores next.
             </h1>
 
             <p className="text-base sm:text-lg text-zinc-500 max-w-xl mx-auto leading-relaxed">
-              Add one product or build your whole shopping list below to compare live supermarket prices, road routes, and delivery costs.
+              Search any grocery item to browse brands with real photos, compare prices across Sri Lankan supermarkets, calculate travel cost, or check online delivery including Celeste.
             </p>
           </div>
 
@@ -170,7 +160,7 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                 : 'border-zinc-200/90 shadow-[0_14px_45px_-16px_rgba(24,24,27,0.1)]'
             }`}
           >
-            {/* Selected Products Pill Tray */}
+            {/* Selected Products Cart Pill Tray */}
             <AnimatePresence initial={false}>
               {shoppingList.length > 0 && (
                 <motion.div
@@ -180,8 +170,9 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                   className="overflow-hidden border-b border-zinc-100"
                 >
                   <div className="px-5 pt-4 pb-3 flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mr-1">
-                      Selected
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-emerald-800 mr-1">
+                      <ShoppingBag className="w-3.5 h-3.5" />
+                      Cart
                     </span>
                     {shoppingList.map((item) => (
                       <motion.span
@@ -189,9 +180,17 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                         initial={{ scale: 0.9, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.9, opacity: 0 }}
-                        className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-sm font-medium text-emerald-950"
+                        className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-sm font-medium text-emerald-950"
                       >
-                        <span className="max-w-[185px] truncate">{item.referenceTitle}</span>
+                        <span className="w-6 h-6 rounded-full bg-white border border-emerald-100 overflow-hidden shrink-0">
+                          <ProductVisual
+                            images={item.referenceImg ? [item.referenceImg] : []}
+                            alt={item.referenceTitle}
+                            className="w-full h-full"
+                            iconSize={14}
+                          />
+                        </span>
+                        <span className="max-w-[175px] truncate">{item.referenceTitle}</span>
                         <button
                           type="button"
                           onClick={() => onRemoveListItem(item.id)}
@@ -237,54 +236,74 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                 )}
               </div>
 
-              {/* Instant Multi-Pick Dropdown Inside Box */}
+              {/* Product-First Visual Dropdown Inside Box */}
               <AnimatePresence>
-                {suggestions.length > 0 && (
+                {groupedSuggestions.length > 0 && (
                   <motion.div
                     initial={{ opacity: 0, y: 6 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 4 }}
                     className="mt-3 rounded-2xl border border-zinc-200/80 bg-[#FAFAF8] overflow-hidden divide-y divide-zinc-200/60"
                   >
-                    {suggestions.map(({ prod }, idx) => {
-                      const pid = `${prod.b || 'any'}::${prod.t.toLowerCase()}`;
-                      const isAdded = selectedIds.has(pid);
-                      const store = SUPERMARKET_MAP[prod.s];
+                    {groupedSuggestions.map((group) => {
+                      const isAdded = selectedIds.has(group.id);
+                      const hasRange = group.storeCount >= 2 && group.maxPrice > group.minPrice;
+
                       return (
                         <div
-                          key={`${prod.s}-${prod.t}-${idx}`}
+                          key={group.id}
                           className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-white transition-colors"
                         >
                           <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              onAddProduct(prod);
-                              setInput('');
-                              inputRef.current?.focus();
-                            }}
-                            className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                            onClick={() => onInspectGroup(group, input.trim())}
+                            className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
                           >
-                            <SupermarketLogo id={prod.s} size="sm" />
+                            <div className="w-12 h-12 rounded-xl bg-white border border-zinc-200/80 overflow-hidden shrink-0">
+                              <ProductVisual
+                                images={group.images}
+                                alt={group.displayName}
+                                className="w-full h-full"
+                                iconSize={22}
+                              />
+                            </div>
+
                             <div className="min-w-0">
                               <div className="text-base font-semibold text-zinc-900 truncate">
-                                {prod.t}
+                                {group.displayName}
                               </div>
-                              <div className="text-xs sm:text-sm text-zinc-500">
-                                {store.shortName} {prod.q ? `(${prod.q})` : ''}
+                              <div className="text-xs sm:text-sm text-zinc-500 flex items-center gap-2 flex-wrap">
+                                {group.brand && (
+                                  <span className="font-semibold text-emerald-800">
+                                    {group.brand}
+                                  </span>
+                                )}
+                                <span>
+                                  {group.storeCount}{' '}
+                                  {group.storeCount === 1 ? 'supermarket' : 'supermarkets'}
+                                </span>
                               </div>
                             </div>
                           </button>
 
                           <div className="flex items-center gap-3 shrink-0">
-                            <span className="font-display text-lg font-bold text-zinc-900 tabular-nums">
-                              {formatLkr(prod.p)}
-                            </span>
+                            <div className="text-right">
+                              <div className="font-display text-lg font-bold text-emerald-800 tabular-nums leading-tight">
+                                {formatLkr(group.minPrice)}
+                              </div>
+                              {hasRange && (
+                                <div className="text-xs text-zinc-500 tabular-nums">
+                                  to {formatLkr(group.maxPrice)}
+                                </div>
+                              )}
+                            </div>
+
                             <button
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => {
-                                onAddProduct(prod);
+                                onAddGroup(group);
                                 setInput('');
                                 inputRef.current?.focus();
                               }}
@@ -300,7 +319,7 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                                 </>
                               ) : (
                                 <>
-                                  <Plus className="w-3.5 h-3.5" /> Add
+                                  <Plus className="w-3.5 h-3.5" /> Cart
                                 </>
                               )}
                             </button>
@@ -312,14 +331,14 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                 )}
               </AnimatePresence>
 
-              {/* Quick Starter Pills (shown when input is empty) */}
+              {/* Quick Starter Pills */}
               {!input.trim() && (
                 <div className="pt-3 flex flex-wrap items-center gap-2">
                   {STARTER_CHIPS.map((term) => (
                     <button
                       key={term}
                       type="button"
-                      onClick={() => setInput(term)}
+                      onClick={() => onStartCompare(term)}
                       className="px-3.5 py-1.5 rounded-full bg-[#FAFAF8] hover:bg-zinc-900 hover:text-white border border-zinc-200/90 text-sm font-medium text-zinc-700 transition-colors cursor-pointer"
                     >
                       {term}
@@ -331,7 +350,6 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
 
             {/* Box Action Footer */}
             <div className="px-5 py-3.5 bg-[#FAFAF8] border-t border-zinc-100 rounded-b-[28px] flex flex-wrap items-center justify-between gap-3">
-              {/* Location Controls */}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -358,15 +376,16 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                 </button>
               </div>
 
-              {/* Submit / Compare CTA */}
               <div className="flex items-center gap-2.5 ml-auto">
-                <button
-                  type="button"
-                  onClick={onSkipToSite}
-                  className="px-4 py-2.5 rounded-full text-sm font-medium text-zinc-600 hover:text-zinc-900 transition-colors cursor-pointer"
-                >
-                  Browse site
-                </button>
+                {(shoppingList.length > 0 || input.trim().length > 0) && (
+                  <button
+                    type="button"
+                    onClick={onSkipToSite}
+                    className="px-4 py-2.5 rounded-full text-sm font-medium text-zinc-600 hover:text-zinc-900 transition-colors cursor-pointer"
+                  >
+                    Browse all
+                  </button>
+                )}
 
                 <button
                   type="submit"
@@ -376,8 +395,8 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
                     {shoppingList.length > 0
                       ? `Compare ${shoppingList.length} ${shoppingList.length === 1 ? 'item' : 'items'}`
                       : input.trim()
-                      ? `Search "${input.trim()}"`
-                      : 'Compare prices'}
+                      ? `Find "${input.trim()}"`
+                      : 'Browse products'}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
@@ -385,15 +404,22 @@ export const WelcomeSpotlight: React.FC<WelcomeSpotlightProps> = ({
             </div>
           </form>
 
-          {/* Subtle Supermarket Verification Strip */}
+          {/* Verified Supermarkets & Celeste Strip */}
           <div className="flex flex-col items-center gap-3 pt-2">
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
               {catalog.liveSupermarkets.map((sId) => (
                 <SupermarketLogo key={sId} id={sId} size="sm" />
               ))}
+              <span className="inline-flex items-center justify-center w-20 h-10 p-1.5 rounded-lg bg-white border border-zinc-200/90 shadow-2xs">
+                <img
+                  src="./logos/celeste.png"
+                  alt="Celeste Daily"
+                  className="w-full h-full object-contain"
+                />
+              </span>
             </div>
             <p className="text-sm text-zinc-500 text-center">
-              Live prices verified directly from Cargills Online, SPAR, Glomark, and Arpico with real road routing across Sri Lanka.
+              Live prices verified across Cargills, SPAR, Glomark, and Arpico plus online delivery options including Celeste Daily.
             </p>
           </div>
         </motion.div>

@@ -4,11 +4,12 @@ import type { SupermarketId } from '../types/market';
 
 interface SupermarketLogoProps {
   id: SupermarketId;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   className?: string;
 }
 
 const SIZE_CLASSES = {
+  xs: 'w-9 h-6 p-0.5 rounded-md',
   sm: 'w-14 h-10 p-1 rounded-lg',
   md: 'w-14 h-10 sm:w-20 sm:h-12 p-1 sm:p-1.5 rounded-xl',
   lg: 'w-20 h-13 sm:w-24 sm:h-14 p-1.5 sm:p-2 rounded-2xl',

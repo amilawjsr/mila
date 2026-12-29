@@ -42,7 +42,12 @@ const SEMANTIC_SYNONYMS: Record<string, string[]> = {
 
 // If the user searches a raw staple (without naming a processed derivative), demote processed snacks
 const STAPLE_NOISE_PENALTIES: Record<string, string[]> = {
-  garlic: ['bread', 'butter', 'pickle', 'sauce', 'powder', 'paste', 'mayo', 'murukku', 'caps', 'chip', 'noodle', 'sausage', 'oil', 'seasoning', 'curry', 'chutney'],
+  garlic: [
+    'bread', 'butter', 'pickle', 'sauce', 'powder', 'paste', 'mayo', 'murukku',
+    'caps', 'chip', 'noodle', 'sausage', 'sausages', 'oil', 'seasoning', 'curry',
+    'chutney', 'cashew', 'cheese', 'honey', 'tea', 'pizza', 'peanut', 'peanuts',
+    'nan', 'bite', 'snack', 'extract', 'flake', 'flakes', 'chicken', 'pork', 'dip', 'herbal',
+  ],
   'fresh milk': ['milkshake', 'shake', 'chocolate', 'vanilla', 'strawberry', 'coffee', 'biscuit', 'powder', 'condensed', 'yoghurt', 'curd', 'soap', 'ice cream', 'coconut', 'milo', 'faluda'],
   'red onion': ['pickle', 'chutney', 'sambol', 'sauce', 'chip', 'fried', 'seeni'],
   'big onion': ['pickle', 'chutney', 'sambol', 'sauce', 'chip', 'fried'],
@@ -242,23 +247,31 @@ export function findBestStoreMatchForListItem(
   if (exact) return exact;
 
   // 2. Semantic search constrained to this supermarket & brand (if brand specified)
+  // Strip trailing pack sizes from queryLabel so "Garlic 250g" never matches "Garlic Cashew 250g"
+  const cleanCoreQuery = listItem.queryLabel
+    .replace(/\b\d+(?:\.\d+)?\s*(?:kg|kilo|g|gm|gms|l|ltr|ml|pcs|pc)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || listItem.queryLabel;
+
   const searchPool = listItem.brandFilter
     ? storeProds.filter((p) => p.b.toLowerCase() === listItem.brandFilter.toLowerCase())
     : storeProds;
 
   const hits = semanticSearchCatalog(
     searchPool.length > 0 ? searchPool : storeProds,
-    listItem.queryLabel,
+    cleanCoreQuery,
     8
   );
   if (hits.length === 0) return null;
 
-  // Prefer matching pack size if available among top semantic hits
+  // Prefer matching pack size ONLY if its semantic relevance is nearly identical to the top match
   if (listItem.referencePack) {
     const samePack = hits.find(
-      (h) => h.product.q.toLowerCase() === listItem.referencePack.toLowerCase()
+      (h) =>
+        h.product.q.toLowerCase() === listItem.referencePack.toLowerCase() &&
+        h.score >= hits[0].score * 0.88
     );
-    if (samePack && samePack.score >= hits[0].score * 0.72) {
+    if (samePack) {
       return samePack.product;
     }
   }

@@ -10,6 +10,25 @@ export interface CatalogProduct {
   ut: string;       // unit type e.g. "1 kg", "1 L", ""
   k: 0 | 1;         // 1 = in stock, 0 = out of stock
   url: string;      // direct product source URL for 1-click user verification
+  img?: string;     // compact verified product image reference
+}
+
+export interface ProductGroup {
+  id: string;
+  displayName: string;
+  brand: string;
+  packLabel: string;
+  unitType: string;
+  images: string[];
+  offers: CatalogProduct[]; // 1 best offer per supermarket, sorted lowest price first
+  allMatches: CatalogProduct[];
+  minPrice: number;
+  maxPrice: number;
+  bestUnitPrice: number;
+  savingsLkr: number;
+  storeCount: number;
+  lowestStoreId: SupermarketId;
+  relevanceScore: number;
 }
 
 export interface FullCatalogPayload {
@@ -55,10 +74,12 @@ export interface FullCatalogPayload {
 
 export interface ShoppingListItem {
   id: string;
-  queryLabel: string;       // e.g. "Ambewela Fresh Milk 1L" or "Red Dhal"
+  queryLabel: string;       // e.g. "Ambewela Fresh Milk 1 L" or "Red Dhal"
   brandFilter: string;      // "" for any brand, or specific brand name
-  referenceTitle: string;   // exact product title user tapped
+  referenceTitle: string;   // clean product title user selected
   referencePack: string;
+  referenceImg?: string;    // verified product image ref for cart thumbnail
+  referencePrice?: number;  // lowest known price when added
   qty: number;
 }
 

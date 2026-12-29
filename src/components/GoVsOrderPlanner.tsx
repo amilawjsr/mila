@@ -3,11 +3,12 @@ import { motion } from 'framer-motion';
 import {
   Truck,
   Clock,
-  ExternalLink,
   AlertCircle,
   CheckCircle2,
   MapPin,
   Tag,
+  ChevronDown,
+  ExternalLink,
 } from 'lucide-react';
 import { SUPERMARKETS, SUPERMARKET_MAP } from '../data/supermarkets';
 import { findClosestChainBranch, type IslandBranch } from '../utils/branchStore';
@@ -20,8 +21,18 @@ import {
   computeTravelEstimate,
   type TravelProfile,
 } from './TravelPreferenceBar';
+import { OnlineDeliveryPanel } from './OnlineDeliveryPanel';
 import type { FullCatalogPayload, RoadRouteInfo } from '../types/catalog';
 import type { SupermarketId, UserLocation } from '../types/market';
+
+export interface MatchedCartLine {
+  requestedTitle: string;
+  matchedTitle: string;
+  unitPriceLkr: number;
+  qty: number;
+  lineTotalLkr: number;
+  url: string;
+}
 
 export interface StoreRoutineInput {
   supermarketId: SupermarketId;
@@ -29,6 +40,7 @@ export interface StoreRoutineInput {
   matchedCount: number;
   totalRequestedCount: number;
   missingLabels: string[];
+  matchedLines?: MatchedCartLine[];
   sampleSourceUrl: string;
 }
 
@@ -54,6 +66,7 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
   onOpenLocationModal,
 }) => {
   const [selectedStoreId, setSelectedStoreId] = useState<SupermarketId | null>(null);
+  const [expandedBreakdown, setExpandedBreakdown] = useState<SupermarketId | null>(null);
   const [routesByStore, setRoutesByStore] = useState<Partial<Record<SupermarketId, RoadRouteInfo>>>({});
 
   // Fetch real OSRM road routes from user's exact location to the true closest branch of each chain
@@ -171,7 +184,7 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
       return {
         winner: 'order' as const,
         headline: `Order online from ${SUPERMARKET_MAP[bestOrder.supermarketId].name}`,
-        reason: `Ordering online saves you ${formatLkr(Math.abs(diffDeliveryMinusGo))} compared to travelling AND saves ${bestGo.totalRoutineMinutes} minutes.`,
+        reason: `Ordering online saves you ${formatLkr(Math.abs(diffDeliveryMinusGo))} compared to travelling and saves ${bestGo.totalRoutineMinutes} minutes.`,
       };
     }
 
@@ -195,13 +208,24 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
     ...evaluatedStores.map((e) => Math.max(e.goAndBuyTotal, e.orderOnlineTotal))
   );
 
+  const directOnlineOptions = useMemo(
+    () =>
+      evaluatedStores.map((row) => ({
+        supermarketId: row.supermarketId,
+        productPriceLkr: row.goodsTotal,
+        deliveryFeeLkr: row.deliveryFee,
+        orderUrl: row.sampleSourceUrl || 'https://cargillsonline.com/',
+      })),
+    [evaluatedStores]
+  );
+
   return (
     <div className="space-y-6">
       {/* Section Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
-            Product price, travel cost, and best choice
+            Total cart cost, travel, and best supermarket
           </h2>
           <p className="text-base text-zinc-600 mt-1">
             Comparing {contextLabel} from {userLocation.label} with real road distance and time
@@ -368,14 +392,14 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
           {evaluatedStores.map((row, idx) => {
             const store = SUPERMARKET_MAP[row.supermarketId];
             const isSelected = effectiveSelectedStore === row.supermarketId;
+            const isExpanded = expandedBreakdown === row.supermarketId;
             const goodsPct = Math.max(12, Math.round((row.goodsTotal / maxVisualCost) * 100));
             const travelPct = Math.round((row.travelCost / maxVisualCost) * 100);
             const deliveryPct = Math.round((row.deliveryFee / maxVisualCost) * 100);
 
             return (
-              <button
+              <div
                 key={row.supermarketId}
-                type="button"
                 onClick={() => setSelectedStoreId(row.supermarketId)}
                 className={`w-full text-left p-5 rounded-3xl border transition-all cursor-pointer space-y-4 ${
                   isSelected
@@ -396,6 +420,11 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
                         {idx === 0 && (
                           <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-900">
                             Best overall value
+                          </span>
+                        )}
+                        {row.totalRequestedCount > 1 && (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-100 text-zinc-700">
+                            {row.matchedCount} of {row.totalRequestedCount} items matched
                           </span>
                         )}
                       </div>
@@ -487,8 +516,64 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 pt-1">
                   <span>{row.travelShortLabel}</span>
-                  <span>Direct delivery fee {formatLkr(row.deliveryFee)}</span>
+                  <div className="flex items-center gap-3">
+                    <span>Direct delivery fee {formatLkr(row.deliveryFee)}</span>
+                    {row.matchedLines && row.matchedLines.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedBreakdown(isExpanded ? null : row.supermarketId);
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline cursor-pointer"
+                      >
+                        <span>{isExpanded ? 'Hide item prices' : 'See item prices'}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {isExpanded && row.matchedLines && row.matchedLines.length > 0 && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-2xl bg-white border border-zinc-200/80 divide-y divide-zinc-100 overflow-hidden"
+                  >
+                    {row.matchedLines.map((line, lIdx) => (
+                      <div
+                        key={`${line.matchedTitle}-${lIdx}`}
+                        className="px-4 py-2.5 flex items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-zinc-900 truncate">
+                            {line.matchedTitle}
+                          </div>
+                          <div className="text-xs text-zinc-500">
+                            Qty {line.qty} x {formatLkr(line.unitPriceLkr)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-semibold text-zinc-900 tabular-nums">
+                            {formatLkr(line.lineTotalLkr)}
+                          </span>
+                          <a
+                            href={line.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-emerald-800 hover:text-emerald-950"
+                            title="Verify price on supermarket site"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {row.missingLabels.length > 0 && (
                   <div className="text-xs text-amber-800 bg-amber-50 rounded-xl px-3 py-1.5 inline-flex items-center gap-1.5">
@@ -496,42 +581,20 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
                     <span>Not listed at {store.shortName}: {row.missingLabels.join(', ')}</span>
                   </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
-
-        {/* Honest Uber Eats & PickMe Market Box */}
-        <div className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/90 p-5 space-y-3">
-          <div className="flex items-center gap-2 text-base font-semibold text-zinc-900">
-            <Truck className="w-5 h-5 text-zinc-600" />
-            <span>Ordering via Uber Eats or PickMe Market</span>
-          </div>
-          <p className="text-sm text-zinc-600 leading-relaxed">
-            Mila cannot check live Uber Eats or PickMe Market prices automatically because neither app offers an open public catalog. Compare their app fees directly below against the verified product prices above.
-          </p>
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <a
-              href={catalog.deliveryAppsNote.uberEats.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-400 text-sm font-semibold text-zinc-800 inline-flex items-center gap-1.5 transition-colors"
-            >
-              Check Uber Eats Sri Lanka
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-            <a
-              href={catalog.deliveryAppsNote.pickMe.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-400 text-sm font-semibold text-zinc-800 inline-flex items-center gap-1.5 transition-colors"
-            >
-              Check PickMe Market
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
-        </div>
       </div>
+
+      {/* Online Shops & Celeste Daily Quick-Commerce Comparison */}
+      <OnlineDeliveryPanel
+        catalog={catalog}
+        userLocation={userLocation}
+        directOptions={directOnlineOptions}
+        itemLabel={contextLabel}
+        lowestShelfPriceLkr={bestGo ? bestGo.goodsTotal : null}
+      />
     </div>
   );
 };

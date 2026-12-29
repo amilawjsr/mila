@@ -7,23 +7,19 @@ import {
   Navigation,
   ChevronDown,
   ShieldCheck,
-  ExternalLink,
   Plus,
-  Check,
   Minus,
   Trash2,
   Route,
-  AlertCircle,
   Loader2,
-  Store,
   ShoppingBag,
   Compass,
+  ArrowRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { PRESET_LOCATIONS } from './data/branches';
-import { SUPERMARKETS, SUPERMARKET_MAP } from './data/supermarkets';
 import { formatLkr } from './utils/analytics';
 import {
-  findClosestChainBranch,
   getBranchesSnapshot,
   loadAllSriLankaBranches,
   type IslandBranch,
@@ -33,33 +29,37 @@ import {
   semanticSearchCatalog,
 } from './utils/semanticSearch';
 import {
+  groupSearchHitsToProducts,
+  type ProductSortMode,
+} from './utils/productGrouper';
+import {
   detectExactBrowserLocation,
   loadSavedLocation,
   saveLocation,
 } from './utils/locationService';
 import { MilaLogo } from './components/MilaLogo';
-import { SupermarketLogo } from './components/SupermarketLogo';
 import { WelcomeSpotlight } from './components/WelcomeSpotlight';
 import { NearbyExplorer } from './components/NearbyExplorer';
-import { PriceComparisonVisual } from './components/PriceComparisonVisual';
+import { ProductCard } from './components/ProductCard';
+import { ProductDetailView } from './components/ProductDetailView';
+import { ProductVisual } from './components/ProductVisual';
 import {
-  TravelPreferenceBar,
-  computeTravelEstimate,
   loadTravelProfile,
   saveTravelProfile,
   type TravelProfile,
 } from './components/TravelPreferenceBar';
 import {
   GoVsOrderPlanner,
+  type MatchedCartLine,
   type StoreRoutineInput,
 } from './components/GoVsOrderPlanner';
 import { LocationModal } from './components/LocationModal';
 import type {
-  CatalogProduct,
   FullCatalogPayload,
+  ProductGroup,
   ShoppingListItem,
 } from './types/catalog';
-import type { SupermarketId, UserLocation } from './types/market';
+import type { UserLocation } from './types/market';
 
 type AppView = 'search' | 'nearby' | 'plan';
 
@@ -102,8 +102,11 @@ export default function App() {
   const [view, setView] = useState<AppView>('search');
   const [query, setQuery] = useState<string>('Fresh Milk');
   const [brandFilter, setBrandFilter] = useState<string>('ALL');
-  const [expandedStore, setExpandedStore] = useState<SupermarketId | null>(null);
-  const [showInlinePlanner, setShowInlinePlanner] = useState<boolean>(false);
+  const [sortMode, setSortMode] = useState<ProductSortMode>('relevance');
+  const [visibleCount, setVisibleCount] = useState<number>(24);
+
+  // Selected product for Stage 2 drill-down (Product -> Supermarkets & Online Delivery)
+  const [selectedGroup, setSelectedGroup] = useState<ProductGroup | null>(null);
 
   const [location, setLocationState] = useState<UserLocation>(
     () => loadSavedLocation() || PRESET_LOCATIONS[1]
@@ -126,7 +129,7 @@ export default function App() {
     saveTravelProfile(next);
   };
 
-  // Load 10,303 verified products AND complete 1,000+ islandwide Sri Lankan branch database on startup
+  // Load 10,303 verified products with images AND complete 974+ Sri Lankan branch database
   useEffect(() => {
     Promise.all([
       fetch('./data/catalog.json', { cache: 'no-cache' }).then((res) => {
@@ -156,75 +159,45 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Semantic search -> grouped Product-First cards
   const rawHits = useMemo(() => {
     if (!catalog || !query.trim()) return [];
-    return semanticSearchCatalog(catalog.products, query, 180);
+    return semanticSearchCatalog(catalog.products, query, 240);
   }, [catalog, query]);
+
+  const allGroupedProducts = useMemo(
+    () => groupSearchHitsToProducts(rawHits, sortMode),
+    [rawHits, sortMode]
+  );
 
   const availableBrands = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const h of rawHits) {
-      if (h.product.b) {
-        counts.set(h.product.b, (counts.get(h.product.b) || 0) + 1);
+    for (const g of allGroupedProducts) {
+      if (g.brand) {
+        counts.set(g.brand, (counts.get(g.brand) || 0) + 1);
       }
     }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 14);
-  }, [rawHits]);
+  }, [allGroupedProducts]);
 
-  const filteredProducts = useMemo(() => {
-    const list = rawHits.map((h) => h.product);
-    if (brandFilter === 'ALL') return list;
-    return list.filter((p) => p.b === brandFilter);
-  }, [rawHits, brandFilter]);
+  const visibleGroups = useMemo(() => {
+    if (brandFilter === 'ALL') return allGroupedProducts;
+    return allGroupedProducts.filter((g) => g.brand === brandFilter);
+  }, [allGroupedProducts, brandFilter]);
 
-  const storeResults = useMemo(() => {
-    if (!catalog) return [];
-    return catalog.liveSupermarkets.map((storeId) => {
-      const storeProds = filteredProducts
-        .filter((p) => p.s === storeId)
-        .sort((a, b) => {
-          if (a.u > 0 && b.u > 0 && a.ut === b.ut) return a.u - b.u;
-          return a.p - b.p;
-        });
+  const cartQtyById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of shoppingList) {
+      map.set(item.id, item.qty);
+    }
+    return map;
+  }, [shoppingList]);
 
-      const nearest = findClosestChainBranch(storeId, location.lat, location.lng, allBranches);
-      const driveMin = Math.max(3, Math.round(nearest.km * 3));
-      const travel = computeTravelEstimate(nearest.km, driveMin, travelProfile);
+  const totalListQty = shoppingList.reduce((acc, i) => acc + i.qty, 0);
 
-      return {
-        supermarketId: storeId,
-        best: storeProds[0] || null,
-        products: storeProds,
-        distanceKm: nearest.km,
-        branchName: nearest.branch.name,
-        travelCost: travel.travelCostLkr,
-        routineMinutes: travel.totalRoutineMinutes,
-      };
-    });
-  }, [catalog, filteredProducts, location, allBranches, travelProfile]);
-
-  const availableStores = useMemo(
-    () =>
-      storeResults
-        .filter((r) => r.best !== null)
-        .sort((a, b) => {
-          const pa = a.best!;
-          const pb = b.best!;
-          if (pa.u > 0 && pb.u > 0 && pa.ut === pb.ut) return pa.u - pb.u;
-          return pa.p - pb.p;
-        }),
-    [storeResults]
-  );
-
-  const missingStores = useMemo(
-    () => storeResults.filter((r) => r.best === null),
-    [storeResults]
-  );
-
-  const bestStoreOverall = availableStores[0] || null;
-
+  // Cart / Trip comparison inputs for GoVsOrderPlanner
   const { routineInputs, routineContextLabel } = useMemo(() => {
     if (!catalog) {
       return { routineInputs: [] as StoreRoutineInput[], routineContextLabel: '' };
@@ -235,14 +208,24 @@ export default function App() {
         let goodsTotal = 0;
         let matchedCount = 0;
         const missingLabels: string[] = [];
+        const matchedLines: MatchedCartLine[] = [];
         let sampleUrl = '';
 
         for (const item of shoppingList) {
           const match = findBestStoreMatchForListItem(catalog.products, item, storeId);
           if (match) {
-            goodsTotal += match.p * item.qty;
+            const lineTotalLkr = match.p * item.qty;
+            goodsTotal += lineTotalLkr;
             matchedCount++;
             if (!sampleUrl) sampleUrl = match.url;
+            matchedLines.push({
+              requestedTitle: item.referenceTitle,
+              matchedTitle: match.t,
+              unitPriceLkr: match.p,
+              qty: item.qty,
+              lineTotalLkr,
+              url: match.url,
+            });
           } else {
             missingLabels.push(item.referenceTitle);
           }
@@ -254,54 +237,77 @@ export default function App() {
           matchedCount,
           totalRequestedCount: shoppingList.length,
           missingLabels,
+          matchedLines,
           sampleSourceUrl: sampleUrl,
         };
       });
 
-      const totalQty = shoppingList.reduce((sum, i) => sum + i.qty, 0);
       return {
         routineInputs: inputs,
-        routineContextLabel: `your ${totalQty} item shopping set`,
+        routineContextLabel: `your ${totalListQty} item cart`,
       };
     }
 
-    const inputs: StoreRoutineInput[] = availableStores.map((row) => ({
-      supermarketId: row.supermarketId,
-      goodsTotal: row.best!.p,
+    // Fallback when opening Cart & Trip tab before adding items: compare the top product in view
+    const activeGroup = selectedGroup || visibleGroups[0];
+    if (!activeGroup) {
+      return { routineInputs: [] as StoreRoutineInput[], routineContextLabel: 'your selection' };
+    }
+
+    const inputs: StoreRoutineInput[] = activeGroup.offers.map((offer) => ({
+      supermarketId: offer.s,
+      goodsTotal: offer.p,
       matchedCount: 1,
       totalRequestedCount: 1,
       missingLabels: [],
-      sampleSourceUrl: row.best!.url,
+      matchedLines: [
+        {
+          requestedTitle: activeGroup.displayName,
+          matchedTitle: offer.t,
+          unitPriceLkr: offer.p,
+          qty: 1,
+          lineTotalLkr: offer.p,
+          url: offer.url,
+        },
+      ],
+      sampleSourceUrl: offer.url,
     }));
 
-    const label =
-      brandFilter !== 'ALL' ? `${brandFilter} ${query.trim()}` : query.trim() || 'your item';
-    return { routineInputs: inputs, routineContextLabel: label };
-  }, [catalog, shoppingList, availableStores, brandFilter, query]);
+    return {
+      routineInputs: inputs,
+      routineContextLabel: activeGroup.displayName,
+    };
+  }, [catalog, shoppingList, totalListQty, selectedGroup, visibleGroups]);
 
   const handleQueryChange = (val: string) => {
     setQuery(val);
     setBrandFilter('ALL');
-    setExpandedStore(null);
+    setSelectedGroup(null);
+    setVisibleCount(24);
   };
 
-  const handleAddProductToList = (prod: CatalogProduct) => {
-    const id = `${prod.b || 'any'}::${prod.t.toLowerCase()}`;
+  const handleAddGroupToCart = (group: ProductGroup) => {
     setShoppingList((prev) => {
-      const exists = prev.find((i) => i.id === id);
+      const exists = prev.find((i) => i.id === group.id);
       if (exists) {
-        return prev.map((i) => (i.id === id ? { ...i, qty: i.qty + 1 } : i));
+        return prev.map((i) => (i.id === group.id ? { ...i, qty: i.qty + 1 } : i));
       }
       const alreadyHasBrand =
-        prod.b && prod.t.toLowerCase().includes(prod.b.toLowerCase());
+        group.brand &&
+        group.displayName.toLowerCase().includes(group.brand.toLowerCase());
       return [
         ...prev,
         {
-          id,
-          queryLabel: prod.b && !alreadyHasBrand ? `${prod.b} ${prod.t}` : prod.t,
-          brandFilter: prod.b,
-          referenceTitle: prod.t,
-          referencePack: prod.q,
+          id: group.id,
+          queryLabel:
+            group.brand && !alreadyHasBrand
+              ? `${group.brand} ${group.displayName}`
+              : group.displayName,
+          brandFilter: group.brand,
+          referenceTitle: group.displayName,
+          referencePack: group.packLabel,
+          referenceImg: group.images[0],
+          referencePrice: group.minPrice,
           qty: 1,
         },
       ];
@@ -332,8 +338,10 @@ export default function App() {
     }
   };
 
-  const listIds = useMemo(() => new Set(shoppingList.map((i) => i.id)), [shoppingList]);
-  const totalListQty = shoppingList.reduce((acc, i) => acc + i.qty, 0);
+  const handleSelectProduct = (group: ProductGroup) => {
+    setSelectedGroup(group);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   if (loadError) {
     return (
@@ -352,7 +360,7 @@ export default function App() {
         <MilaLogo />
         <div className="inline-flex items-center gap-2 text-base text-zinc-500">
           <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
-          Loading verified Sri Lankan supermarket catalog...
+          Loading verified Sri Lankan products and photos...
         </div>
       </div>
     );
@@ -370,24 +378,34 @@ export default function App() {
           onQuickGPS={handleQuickGPS}
           onOpenLocationModal={() => setLocationModalOpen(true)}
           shoppingList={shoppingList}
-          onAddProduct={handleAddProductToList}
+          onAddGroup={handleAddGroupToCart}
+          onInspectGroup={(group, searchTerm) => {
+            setQuery(searchTerm || group.displayName);
+            setSelectedGroup(group);
+            setView('search');
+            setShowWelcome(false);
+          }}
           onRemoveListItem={handleRemoveListItem}
           onStartCompare={(searchTerm) => {
             if (shoppingList.length >= 2) {
               setQuery(searchTerm || shoppingList[0].queryLabel);
+              setSelectedGroup(null);
               setView('plan');
             } else {
               setQuery(searchTerm || 'Fresh Milk');
               setBrandFilter('ALL');
+              setSelectedGroup(null);
               setView('search');
             }
             setShowWelcome(false);
           }}
           onSkipToSite={() => {
+            setSelectedGroup(null);
             setView('search');
             setShowWelcome(false);
           }}
           onOpenNearby={() => {
+            setSelectedGroup(null);
             setView('nearby');
             setShowWelcome(false);
           }}
@@ -404,12 +422,8 @@ export default function App() {
     );
   }
 
-  const offlineSupermarkets = SUPERMARKETS.filter(
-    (s) => !catalog.liveSupermarkets.includes(s.id)
-  );
-
   return (
-    <div className="min-h-screen bg-[#FAFAF8] text-zinc-900 pb-28 sm:pb-16">
+    <div className="min-h-screen bg-[#FAFAF8] text-zinc-900 pb-32 sm:pb-24">
       {/* Minimal Sticky Header */}
       <header className="sticky top-0 z-30 bg-[#FAFAF8]/94 backdrop-blur-xl border-b border-zinc-200/70">
         <div className="max-w-5xl mx-auto px-5 sm:px-6 h-20 flex items-center justify-between gap-3">
@@ -424,16 +438,21 @@ export default function App() {
           <nav className="hidden md:flex items-center gap-1.5">
             {(
               [
-                { id: 'search', label: 'Search' },
+                { id: 'search', label: 'Products' },
                 { id: 'nearby', label: 'Nearby' },
-                { id: 'plan', label: 'Trip Plan' },
+                { id: 'plan', label: 'Cart & Trip' },
               ] as const
             ).map((tab) => {
               const active = view === tab.id;
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setView(tab.id)}
+                  onClick={() => {
+                    if (tab.id === 'search' && view === 'search') {
+                      setSelectedGroup(null);
+                    }
+                    setView(tab.id);
+                  }}
                   className={`relative px-4 py-2 rounded-full text-base font-medium transition-colors cursor-pointer ${
                     active ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'
                   }`}
@@ -495,586 +514,229 @@ export default function App() {
         <AnimatePresence mode="wait">
           {view === 'search' && (
             <motion.div
-              key="view-search"
+              key={selectedGroup ? `detail-${selectedGroup.id}` : 'view-products'}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.22 }}
               className="space-y-7"
             >
-              {/* Search Bar */}
-              <section className="space-y-4">
-                <div className="flex flex-wrap items-end justify-between gap-3">
-                  <div>
-                    <h1 className="font-display text-3xl sm:text-4xl font-bold text-zinc-900">
-                      Compare verified prices
-                    </h1>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 mt-1">
-                      <span className="inline-flex items-center gap-1.5 text-emerald-800 font-semibold">
-                        <ShieldCheck className="w-4 h-4" />
-                        {catalog.totalProducts.toLocaleString()} live products
-                      </span>
-                      <span>{verifiedLabel}</span>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => setView('nearby')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-300 text-sm font-medium text-zinc-800 cursor-pointer"
-                  >
-                    <Compass className="w-4 h-4 text-emerald-700" />
-                    Supermarkets nearby
-                  </button>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-6 h-6 text-zinc-400 absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={query}
-                    onChange={(e) => handleQueryChange(e.target.value)}
-                    placeholder="Type anything in English or Sinhala (Fresh Milk, Ambewela, Parippu, Milo)..."
-                    className="w-full pl-14 pr-12 py-4 sm:py-5 rounded-3xl bg-white border border-zinc-200 shadow-[0_4px_20px_rgba(24,24,27,0.04)] text-lg sm:text-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-emerald-800 focus:ring-4 focus:ring-emerald-800/10 transition-all"
-                  />
-                  {query && (
-                    <button
-                      onClick={() => handleQueryChange('')}
-                      className="p-2 rounded-full text-zinc-400 hover:text-zinc-800 hover:bg-zinc-100 absolute right-4 top-1/2 -translate-y-1/2 cursor-pointer"
-                      aria-label="Clear search"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                  {QUICK_SEARCHES.map((term) => {
-                    const active = query.trim().toLowerCase() === term.toLowerCase();
-                    return (
-                      <button
-                        key={term}
-                        onClick={() => handleQueryChange(term)}
-                        className={`px-4 py-2 rounded-full text-sm sm:text-base font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
-                          active
-                            ? 'bg-zinc-900 text-white border-zinc-900'
-                            : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300'
-                        }`}
-                      >
-                        {term}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* Multi-Product Set / Shopping List Strip */}
-              {shoppingList.length > 0 && (
-                <section className="editorial-card rounded-3xl p-5 bg-emerald-50/40 border-emerald-200/90 space-y-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <ShoppingBag className="w-5 h-5 text-emerald-800" />
-                      <span className="text-base font-semibold text-zinc-900">
-                        Your product set ({totalListQty} {totalListQty === 1 ? 'item' : 'items'})
-                      </span>
-                    </div>
-
-                    <button
-                      onClick={() => setView('plan')}
-                      className="px-4 py-2 rounded-full bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Route className="w-4 h-4" />
-                      Compare full set and trip cost
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    {shoppingList.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border border-zinc-200 text-sm text-zinc-800"
-                      >
-                        <span className="font-medium max-w-[200px] truncate">
-                          {entry.referenceTitle}
-                        </span>
-                        <div className="inline-flex items-center gap-1 pl-1 border-l border-zinc-200">
-                          <button
-                            onClick={() => handleUpdateListQty(entry.id, -1)}
-                            className="p-0.5 text-zinc-500 hover:text-zinc-900 cursor-pointer"
-                            aria-label="Decrease"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="font-semibold text-xs w-4 text-center tabular-nums">
-                            {entry.qty}
+              {selectedGroup ? (
+                /* STAGE 2: PRODUCT DETAIL & SUPERMARKET + CELESTE COMPARISON */
+                <ProductDetailView
+                  group={selectedGroup}
+                  catalog={catalog}
+                  allBranches={allBranches}
+                  userLocation={location}
+                  travelProfile={travelProfile}
+                  onChangeTravelProfile={setTravelProfile}
+                  cartQty={cartQtyById.get(selectedGroup.id) || 0}
+                  totalCartCount={totalListQty}
+                  onAddToCart={handleAddGroupToCart}
+                  onUpdateCartQty={(delta) =>
+                    handleUpdateListQty(selectedGroup.id, delta)
+                  }
+                  onBack={() => setSelectedGroup(null)}
+                  onOpenCart={() => setView('plan')}
+                  onOpenLocationModal={() => setLocationModalOpen(true)}
+                  verifiedLabel={verifiedLabel}
+                />
+              ) : (
+                /* STAGE 1: PRODUCT-FIRST SEARCH & BRAND VISUAL GALLERY */
+                <>
+                  <section className="space-y-4">
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                      <div>
+                        <h1 className="font-display text-3xl sm:text-4xl font-bold text-zinc-900">
+                          Search products first
+                        </h1>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 mt-1">
+                          <span className="inline-flex items-center gap-1.5 text-emerald-800 font-semibold">
+                            <ShieldCheck className="w-4 h-4" />
+                            {catalog.totalProducts.toLocaleString()} live products
                           </span>
-                          <button
-                            onClick={() => handleUpdateListQty(entry.id, 1)}
-                            className="p-0.5 text-zinc-500 hover:text-zinc-900 cursor-pointer"
-                            aria-label="Increase"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleRemoveListItem(entry.id)}
-                            className="p-0.5 text-zinc-400 hover:text-rose-600 ml-0.5 cursor-pointer"
-                            aria-label="Remove"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <span>{verifiedLabel}</span>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </section>
-              )}
 
-              {/* Search Results */}
-              {query.trim() ? (
-                <section className="space-y-6">
-                  {/* Brand Filter Chips */}
-                  {availableBrands.length > 1 && (
-                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                       <button
-                        onClick={() => setBrandFilter('ALL')}
-                        className={`px-3.5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
-                          brandFilter === 'ALL'
-                            ? 'bg-zinc-900 text-white border-zinc-900'
-                            : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300'
-                        }`}
+                        onClick={() => setView('nearby')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-300 text-sm font-medium text-zinc-800 cursor-pointer"
                       >
-                        All brands ({rawHits.length})
+                        <Compass className="w-4 h-4 text-emerald-700" />
+                        Supermarkets nearby
                       </button>
-                      {availableBrands.map(([brand, count]) => (
-                        <button
-                          key={brand}
-                          onClick={() => setBrandFilter(brand)}
-                          className={`px-3.5 py-1.5 rounded-full text-sm font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
-                            brandFilter === brand
-                              ? 'bg-emerald-800 text-white border-emerald-800'
-                              : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300'
-                          }`}
-                        >
-                          {brand} ({count})
-                        </button>
-                      ))}
                     </div>
-                  )}
 
-                  {/* TOP ALL-SUPERMARKET PRICE SNAPSHOT CARD (Shows ALL supermarkets right at the top!) */}
-                  {availableStores.length > 0 ? (
-                    <div className="editorial-card rounded-3xl p-5 sm:p-6 space-y-5">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="text-sm text-zinc-500">
-                            All live supermarket prices for{' '}
+                    <div className="relative">
+                      <Search className="w-6 h-6 text-zinc-400 absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={query}
+                        onChange={(e) => handleQueryChange(e.target.value)}
+                        placeholder="Search any product in English or Sinhala (Fresh Milk, Garlic, Parippu, Milo)..."
+                        className="w-full pl-14 pr-12 py-4 sm:py-5 rounded-3xl bg-white border border-zinc-200 shadow-[0_4px_20px_rgba(24,24,27,0.04)] text-lg sm:text-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-emerald-800 focus:ring-4 focus:ring-emerald-800/10 transition-all"
+                      />
+                      {query && (
+                        <button
+                          onClick={() => handleQueryChange('')}
+                          className="p-2 rounded-full text-zinc-400 hover:text-zinc-800 hover:bg-zinc-100 absolute right-4 top-1/2 -translate-y-1/2 cursor-pointer"
+                          aria-label="Clear search"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                      {QUICK_SEARCHES.map((term) => {
+                        const active = query.trim().toLowerCase() === term.toLowerCase();
+                        return (
+                          <button
+                            key={term}
+                            onClick={() => handleQueryChange(term)}
+                            className={`px-4 py-2 rounded-full text-sm sm:text-base font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                              active
+                                ? 'bg-zinc-900 text-white border-zinc-900'
+                                : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300'
+                            }`}
+                          >
+                            {term}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Product Results Stage */}
+                  {query.trim() ? (
+                    <section className="space-y-5">
+                      {/* Brand Filters & Sort Controls */}
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="text-sm sm:text-base text-zinc-600">
+                            Showing{' '}
                             <strong className="text-zinc-900">
-                              {brandFilter === 'ALL' ? query.trim() : `${brandFilter} ${query.trim()}`}
+                              {visibleGroups.length}
+                            </strong>{' '}
+                            {visibleGroups.length === 1 ? 'product' : 'products'} for{' '}
+                            <strong className="text-zinc-900">
+                              {brandFilter === 'ALL'
+                                ? query.trim()
+                                : `${brandFilter} ${query.trim()}`}
                             </strong>
+                            . Tap any product to compare every supermarket and travel cost.
+                          </div>
+
+                          <div className="inline-flex items-center gap-1 p-1 rounded-full bg-white border border-zinc-200/90">
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400 ml-2 mr-1" />
+                            {(
+                              [
+                                { id: 'relevance', label: 'Best match' },
+                                { id: 'price_low', label: 'Lowest price' },
+                                { id: 'most_stores', label: 'Most stores' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSortMode(opt.id)}
+                                className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                                  sortMode === opt.id
+                                    ? 'bg-zinc-900 text-white'
+                                    : 'text-zinc-600 hover:text-zinc-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
                           </div>
                         </div>
 
-                        <button
-                          onClick={() => setShowInlinePlanner((v) => !v)}
-                          className="px-4 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <Route className="w-4 h-4" />
-                          {showInlinePlanner ? 'Hide map and delivery comparison' : 'Show map and Go vs Order'}
-                        </button>
-                      </div>
-
-                      {/* Side-by-Side All Supermarkets Top Price Strip */}
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                        {storeResults.map((row) => {
-                          const store = SUPERMARKET_MAP[row.supermarketId];
-                          const isBest =
-                            bestStoreOverall?.supermarketId === row.supermarketId &&
-                            row.best !== null;
-                          return (
+                        {availableBrands.length > 1 && (
+                          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                             <button
-                              key={row.supermarketId}
-                              type="button"
-                              onClick={() =>
-                                row.best &&
-                                setExpandedStore((curr) =>
-                                  curr === row.supermarketId ? null : row.supermarketId
-                                )
-                              }
-                              className={`text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2.5 ${
-                                isBest
-                                  ? 'bg-emerald-50/55 border-emerald-300 shadow-2xs'
-                                  : row.best
-                                  ? 'bg-[#FAFAF8] border-zinc-200/90 hover:border-zinc-300'
-                                  : 'bg-zinc-50 border-zinc-200/60 opacity-75'
+                              onClick={() => setBrandFilter('ALL')}
+                              className={`px-3.5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                                brandFilter === 'ALL'
+                                  ? 'bg-zinc-900 text-white border-zinc-900'
+                                  : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <SupermarketLogo id={row.supermarketId} size="sm" />
-                                {isBest && (
-                                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-900">
-                                    Lowest
-                                  </span>
-                                )}
-                              </div>
-
-                              <div>
-                                <div className="text-xs font-medium text-zinc-500 truncate">
-                                  {store.shortName} ({row.distanceKm} km)
-                                </div>
-                                {row.best ? (
-                                  <>
-                                    <div
-                                      className={`font-display text-2xl font-bold tabular-nums leading-tight mt-0.5 ${
-                                        isBest ? 'text-emerald-800' : 'text-zinc-900'
-                                      }`}
-                                    >
-                                      {formatLkr(row.best.p)}
-                                    </div>
-                                    <div className="text-xs font-medium text-amber-700 mt-0.5 tabular-nums">
-                                      Travel +{formatLkr(row.travelCost)}
-                                    </div>
-                                  </>
-                                ) : (
-                                  <div className="text-sm font-semibold text-zinc-400 mt-1">
-                                    Not listed today
-                                  </div>
-                                )}
-                              </div>
+                              All brands ({allGroupedProducts.length})
                             </button>
-                          );
-                        })}
+                            {availableBrands.map(([brand, count]) => (
+                              <button
+                                key={brand}
+                                onClick={() => setBrandFilter(brand)}
+                                className={`px-3.5 py-1.5 rounded-full text-sm font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                                  brandFilter === brand
+                                    ? 'bg-emerald-800 text-white border-emerald-800'
+                                    : 'bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300'
+                                }`}
+                              >
+                                {brand} ({count})
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    </div>
+
+                      {/* Visual Product Card Grid */}
+                      {visibleGroups.length > 0 ? (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                            {visibleGroups.slice(0, visibleCount).map((group) => (
+                              <ProductCard
+                                key={group.id}
+                                group={group}
+                                cartQty={cartQtyById.get(group.id) || 0}
+                                onSelect={handleSelectProduct}
+                                onQuickAdd={handleAddGroupToCart}
+                              />
+                            ))}
+                          </div>
+
+                          {visibleGroups.length > visibleCount && (
+                            <div className="flex justify-center pt-2">
+                              <button
+                                type="button"
+                                onClick={() => setVisibleCount((n) => n + 24)}
+                                className="px-6 py-3 rounded-full bg-white hover:bg-zinc-50 border border-zinc-200 text-sm sm:text-base font-semibold text-zinc-800 shadow-2xs cursor-pointer"
+                              >
+                                Show more products ({visibleGroups.length - visibleCount} remaining)
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="editorial-card rounded-3xl p-8 text-center space-y-3">
+                          <div className="font-display text-2xl font-bold text-zinc-900">
+                            No verified products found for &ldquo;{query.trim()}&rdquo;
+                          </div>
+                          <p className="text-base text-zinc-500">
+                            Try a broader word like Fresh Milk, Rice, Dhal, Garlic, Eggs, Soap, or Tea.
+                          </p>
+                          <button
+                            onClick={() => handleQueryChange('Fresh Milk')}
+                            className="px-5 py-2.5 rounded-full bg-zinc-900 text-white text-sm font-semibold cursor-pointer"
+                          >
+                            Reset search
+                          </button>
+                        </div>
+                      )}
+                    </section>
                   ) : (
-                    <div className="editorial-card rounded-3xl p-8 text-center space-y-3">
+                    <div className="editorial-card rounded-3xl p-8 text-center space-y-2">
                       <div className="font-display text-2xl font-bold text-zinc-900">
-                        No verified online matches found for &ldquo;{query.trim()}&rdquo;
+                        Search across {catalog.totalProducts.toLocaleString()} real Sri Lankan grocery products
                       </div>
                       <p className="text-base text-zinc-500">
-                        Try a broader word like Fresh Milk, Rice, Dhal, Garlic, Soap, Biscuit, or Tea.
+                        Type any product or brand above to see photos, price ranges, and supermarket comparisons.
                       </p>
-                      <button
-                        onClick={() => handleQueryChange('Fresh Milk')}
-                        className="px-5 py-2.5 rounded-full bg-zinc-900 text-white text-sm font-semibold cursor-pointer"
-                      >
-                        Reset search
-                      </button>
                     </div>
                   )}
-
-                  {/* Quick 1-Tap Guided Travel Ask (Mode -> Petrol/Diesel -> km/L or Default!) */}
-                  {availableStores.length > 0 && (
-                    <TravelPreferenceBar
-                      profile={travelProfile}
-                      onChange={setTravelProfile}
-                      defaultOpen={false}
-                    />
-                  )}
-
-                  {/* Inline Map & Go vs Order Comparison */}
-                  <AnimatePresence>
-                    {showInlinePlanner && availableStores.length > 0 && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -8 }}
-                        transition={{ duration: 0.25 }}
-                      >
-                        <GoVsOrderPlanner
-                          catalog={catalog}
-                          allBranches={allBranches}
-                          userLocation={location}
-                          travelProfile={travelProfile}
-                          onChangeTravelProfile={setTravelProfile}
-                          storeInputs={routineInputs}
-                          contextLabel={routineContextLabel}
-                          onOpenLocationModal={() => setLocationModalOpen(true)}
-                        />
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
-                  {/* Product Price at a Glance Visual Bars */}
-                  {availableStores.length >= 2 && (
-                    <PriceComparisonVisual
-                      queryLabel={
-                        brandFilter === 'ALL' ? query.trim() : `${brandFilter} ${query.trim()}`
-                      }
-                      stores={availableStores.map((row) => ({
-                        supermarketId: row.supermarketId,
-                        productTitle: row.best!.t,
-                        productPrice: row.best!.p,
-                        unitPrice: row.best!.u,
-                        unitType: row.best!.ut,
-                        distanceKm: row.distanceKm,
-                      }))}
-                      onSelectStore={(id) =>
-                        setExpandedStore((curr) => (curr === id ? null : id))
-                      }
-                    />
-                  )}
-
-                  {/* Detailed Expandable Supermarket Rows */}
-                  {availableStores.length > 0 && (
-                    <div className="editorial-card rounded-3xl overflow-hidden divide-y divide-zinc-100">
-                      {availableStores.map((row, idx) => {
-                        const store = SUPERMARKET_MAP[row.supermarketId];
-                        const best = row.best!;
-                        const isExpanded = expandedStore === row.supermarketId;
-                        const diff = bestStoreOverall ? best.p - bestStoreOverall.best!.p : 0;
-
-                        return (
-                          <div key={row.supermarketId} className="bg-white">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedStore(isExpanded ? null : row.supermarketId)
-                              }
-                              className="w-full px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between gap-3 sm:gap-4 text-left hover:bg-zinc-50/70 transition-colors cursor-pointer"
-                            >
-                              <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-                                <SupermarketLogo id={row.supermarketId} size="md" />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="text-base sm:text-lg font-semibold text-zinc-900">
-                                      {store.name}
-                                    </span>
-                                    {idx === 0 && (
-                                      <span className="hidden sm:inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                        Lowest verified
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-sm text-zinc-600 mt-0.5 truncate">
-                                    {best.t}
-                                    {row.products.length > 1
-                                      ? ` (+${row.products.length - 1} more options)`
-                                      : ''}
-                                  </div>
-                                  <div className="text-xs sm:text-sm text-zinc-500 mt-1 flex items-center gap-3 flex-wrap">
-                                    <span className="inline-flex items-center gap-1">
-                                      <MapPin className="w-3.5 h-3.5 text-zinc-400" />
-                                      <span className="font-medium text-zinc-700 tabular-nums">
-                                        {row.distanceKm} km
-                                      </span>
-                                    </span>
-                                    <span className="text-amber-700 font-medium tabular-nums">
-                                      Travel +{formatLkr(row.travelCost)}
-                                    </span>
-                                    <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                                      <ShieldCheck className="w-3.5 h-3.5" />
-                                      Verified
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2 sm:gap-4 shrink-0">
-                                <div className="text-right">
-                                  <div className="font-display text-xl sm:text-[26px] font-bold text-emerald-800 leading-none tabular-nums">
-                                    {formatLkr(best.p)}
-                                  </div>
-                                  <div className="text-xs sm:text-sm text-zinc-500 mt-1 tabular-nums">
-                                    {best.u > 0 && best.ut
-                                      ? `${formatLkr(best.u)} / ${best.ut}`
-                                      : diff > 0
-                                      ? `+${formatLkr(diff)}`
-                                      : best.q || 'Per pack'}
-                                  </div>
-                                </div>
-                                <ChevronDown
-                                  className={`w-4 h-4 sm:w-5 sm:h-5 text-zinc-400 transition-transform ${
-                                    isExpanded ? 'rotate-180 text-zinc-800' : ''
-                                  }`}
-                                />
-                              </div>
-                            </button>
-
-                            <AnimatePresence initial={false}>
-                              {isExpanded && (
-                                <motion.div
-                                  initial={{ height: 0, opacity: 0 }}
-                                  animate={{ height: 'auto', opacity: 1 }}
-                                  exit={{ height: 0, opacity: 0 }}
-                                  transition={{ duration: 0.22 }}
-                                  className="overflow-hidden bg-[#FAFAF8] border-t border-zinc-100"
-                                >
-                                  <div className="px-4 sm:px-6 py-4 space-y-2.5">
-                                    <div className="text-sm text-zinc-600 flex flex-wrap justify-between gap-2 pb-1">
-                                      <span>
-                                        Nearest branch <strong className="text-zinc-900">{row.branchName}</strong> ({row.distanceKm} km)
-                                      </span>
-                                      <span className="text-xs text-zinc-500">{verifiedLabel}</span>
-                                    </div>
-
-                                    {row.products.slice(0, 16).map((prod, pIdx) => {
-                                      const pid = `${prod.b || 'any'}::${prod.t.toLowerCase()}`;
-                                      const added = listIds.has(pid);
-                                      return (
-                                        <div
-                                          key={`${prod.t}-${pIdx}`}
-                                          className="bg-white rounded-2xl border border-zinc-200/80 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                                        >
-                                          <div className="min-w-0 space-y-0.5">
-                                            <div className="flex items-center gap-2 flex-wrap">
-                                              <span className="text-base font-semibold text-zinc-900">
-                                                {prod.t}
-                                              </span>
-                                              {prod.k === 0 && (
-                                                <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700">
-                                                  Out of stock
-                                                </span>
-                                              )}
-                                            </div>
-                                            <div className="text-xs sm:text-sm text-zinc-500 flex items-center gap-3 flex-wrap">
-                                              {prod.b && <span>Brand {prod.b}</span>}
-                                              {prod.q && <span>Pack {prod.q}</span>}
-                                              {prod.u > 0 && prod.ut && (
-                                                <span>
-                                                  {formatLkr(prod.u)} per {prod.ut}
-                                                </span>
-                                              )}
-                                            </div>
-                                          </div>
-
-                                          <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                                            <span className="font-display text-xl font-bold text-zinc-900 tabular-nums">
-                                              {formatLkr(prod.p)}
-                                            </span>
-
-                                            <a
-                                              href={prod.url}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="px-3 py-1.5 rounded-full border border-zinc-200 hover:border-zinc-400 text-xs font-semibold text-zinc-700 inline-flex items-center gap-1 bg-zinc-50"
-                                            >
-                                              Verify
-                                              <ExternalLink className="w-3 h-3" />
-                                            </a>
-
-                                            <button
-                                              type="button"
-                                              onClick={() => handleAddProductToList(prod)}
-                                              className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                                                added
-                                                  ? 'bg-emerald-700 text-white'
-                                                  : 'bg-zinc-900 hover:bg-zinc-800 text-white'
-                                              }`}
-                                            >
-                                              {added ? (
-                                                <>
-                                                  <Check className="w-3.5 h-3.5" /> In set
-                                                </>
-                                              ) : (
-                                                <>
-                                                  <Plus className="w-3.5 h-3.5" /> Add to set
-                                                </>
-                                              )}
-                                            </button>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
-                          </div>
-                        );
-                      })}
-
-                      {missingStores.map((row) => {
-                        const store = SUPERMARKET_MAP[row.supermarketId];
-                        return (
-                          <div
-                            key={row.supermarketId}
-                            className="px-4 sm:px-6 py-4 bg-zinc-50/60 flex items-center justify-between gap-4"
-                          >
-                            <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                              <SupermarketLogo id={row.supermarketId} size="md" className="opacity-70" />
-                              <div className="min-w-0">
-                                <div className="text-base font-semibold text-zinc-700">
-                                  {store.name}
-                                </div>
-                                <div className="text-sm text-zinc-500 mt-0.5 flex items-center gap-1.5">
-                                  <AlertCircle className="w-4 h-4 text-zinc-400 shrink-0" />
-                                  <span>Not listed online for this search today</span>
-                                </div>
-                              </div>
-                            </div>
-                            <span className="px-3 py-1 rounded-full bg-zinc-200/70 text-zinc-600 text-xs font-semibold shrink-0">
-                              Not available
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Honest Offline Chains Card */}
-                  <div className="rounded-3xl border border-zinc-200/80 bg-white/80 p-5 sm:p-6 space-y-3">
-                    <div className="flex items-center gap-2 text-base font-semibold text-zinc-800">
-                      <Store className="w-5 h-5 text-zinc-500" />
-                      <span>Other Sri Lankan supermarkets near {location.label}</span>
-                    </div>
-                    <p className="text-sm text-zinc-500 leading-relaxed">
-                      Mila never invents prices. The chains below require an account login or publish prices only inside physical branches.
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                      {offlineSupermarkets.map((s) => {
-                        const nearest = findClosestChainBranch(
-                          s.id,
-                          location.lat,
-                          location.lng,
-                          allBranches
-                        );
-                        const info = catalog.unavailableOnline[s.id];
-                        return (
-                          <div
-                            key={s.id}
-                            className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/80 p-4 flex flex-col justify-between gap-2.5"
-                          >
-                            <div className="space-y-1.5">
-                              <div className="flex items-center gap-2.5">
-                                <SupermarketLogo id={s.id} size="sm" />
-                                <div className="min-w-0">
-                                  <div className="text-sm font-semibold text-zinc-900 truncate">
-                                    {s.name}
-                                  </div>
-                                  <div className="text-xs text-zinc-500 tabular-nums">
-                                    {nearest.km} km ({nearest.branch.name})
-                                  </div>
-                                </div>
-                              </div>
-                              <p className="text-xs text-zinc-500 leading-relaxed">
-                                {info?.reason || 'In-store branch pricing only'}
-                              </p>
-                            </div>
-                            {info?.url && (
-                              <a
-                                href={info.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800 hover:underline"
-                              >
-                                Check {s.shortName}
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </section>
-              ) : (
-                <div className="editorial-card rounded-3xl p-8 text-center space-y-2">
-                  <div className="font-display text-2xl font-bold text-zinc-900">
-                    Search across {catalog.totalProducts.toLocaleString()} real Sri Lankan grocery products
-                  </div>
-                  <p className="text-base text-zinc-500">
-                    Type any brand or item above, or tap a quick suggestion to compare verified prices instantly.
-                  </p>
-                </div>
+                </>
               )}
             </motion.div>
           )}
@@ -1088,7 +750,10 @@ export default function App() {
               onOpenLocationModal={() => setLocationModalOpen(true)}
               onQuickGPS={handleQuickGPS}
               quickLocating={quickLocating}
-              onJumpToSearch={() => setView('search')}
+              onJumpToSearch={() => {
+                setSelectedGroup(null);
+                setView('search');
+              }}
             />
           )}
 
@@ -1101,39 +766,97 @@ export default function App() {
               transition={{ duration: 0.22 }}
               className="space-y-6"
             >
-              {shoppingList.length > 0 && (
-                <div className="editorial-card rounded-3xl p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-base font-semibold text-zinc-900">
-                      Your product set ({totalListQty} {totalListQty === 1 ? 'item' : 'items'})
-                    </div>
-                    <button
-                      onClick={() => setView('search')}
-                      className="text-sm font-semibold text-emerald-800 hover:underline cursor-pointer"
-                    >
-                      + Add more products
-                    </button>
+              {/* Multi-Product Visual Cart */}
+              <section className="editorial-card rounded-3xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <ShoppingBag className="w-5 h-5 text-emerald-800" />
+                    <h1 className="font-display text-2xl font-bold text-zinc-900">
+                      Your shopping cart ({totalListQty} {totalListQty === 1 ? 'item' : 'items'})
+                    </h1>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedGroup(null);
+                      setView('search');
+                    }}
+                    className="px-4 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add another product</span>
+                  </button>
+                </div>
+
+                {shoppingList.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {shoppingList.map((entry) => (
-                      <span
+                      <div
                         key={entry.id}
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#FAFAF8] border border-zinc-200 text-sm text-zinc-800"
+                        className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/90 p-3.5 flex items-center justify-between gap-3"
                       >
-                        <span className="font-medium">{entry.referenceTitle}</span>
-                        <span className="text-xs font-semibold text-zinc-500">x{entry.qty}</span>
-                        <button
-                          onClick={() => handleRemoveListItem(entry.id)}
-                          className="text-zinc-400 hover:text-rose-600 cursor-pointer"
-                          aria-label="Remove"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-14 h-14 rounded-xl bg-white border border-zinc-200/80 overflow-hidden shrink-0">
+                            <ProductVisual
+                              images={entry.referenceImg ? [entry.referenceImg] : []}
+                              alt={entry.referenceTitle}
+                              className="w-full h-full"
+                              iconSize={24}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm sm:text-base font-semibold text-zinc-900 truncate">
+                              {entry.referenceTitle}
+                            </div>
+                            <div className="text-xs text-zinc-500 mt-0.5">
+                              {entry.brandFilter ? `${entry.brandFilter} ` : ''}
+                              {entry.referencePack}
+                              {entry.referencePrice
+                                ? ` from ${formatLkr(entry.referencePrice)}`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateListQty(entry.id, -1)}
+                            className="p-1.5 rounded-full bg-white border border-zinc-200 text-zinc-600 hover:text-zinc-900 cursor-pointer"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-semibold text-sm w-6 text-center tabular-nums">
+                            {entry.qty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateListQty(entry.id, 1)}
+                            className="p-1.5 rounded-full bg-white border border-zinc-200 text-zinc-600 hover:text-zinc-900 cursor-pointer"
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveListItem(entry.id)}
+                            className="p-1.5 rounded-full text-zinc-400 hover:text-rose-600 ml-0.5 cursor-pointer"
+                            aria-label="Remove item"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
                     ))}
                   </div>
-                </div>
-              )}
+                ) : (
+                  <p className="text-sm sm:text-base text-zinc-500">
+                    Your cart is empty right now. Add products from the Products tab to calculate your full basket cost across supermarkets, or view the live sample comparison below.
+                  </p>
+                )}
+              </section>
 
               <GoVsOrderPlanner
                 catalog={catalog}
@@ -1151,20 +874,72 @@ export default function App() {
 
         <footer className="mt-16 pt-6 border-t border-zinc-200/70 text-center text-sm text-zinc-400 space-y-1">
           <div>
-            Mila checks {catalog.totalProducts.toLocaleString()} live products across Cargills Food City, SPAR, Glomark, and Arpico Supercentre every 2 hours.
+            Mila checks {catalog.totalProducts.toLocaleString()} live products across Cargills Food City, SPAR, Glomark, and Arpico Supercentre every 2 hours and links directly to Celeste Daily hubs.
           </div>
           <div>{verifiedLabel}</div>
         </footer>
       </main>
+
+      {/* Floating Persistent Cart Dock (Visible on Products / Detail when Cart has items) */}
+      <AnimatePresence>
+        {view !== 'plan' && shoppingList.length > 0 && (
+          <motion.div
+            initial={{ y: 80, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 80, opacity: 0 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+            className="fixed bottom-[76px] md:bottom-6 inset-x-0 z-30 px-4 pointer-events-none"
+          >
+            <div className="max-w-xl mx-auto pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => setView('plan')}
+                className="w-full px-4 sm:px-5 py-3 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white shadow-[0_18px_45px_rgba(24,24,27,0.28)] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex -space-x-2 shrink-0">
+                    {shoppingList.slice(0, 3).map((item) => (
+                      <div
+                        key={item.id}
+                        className="w-9 h-9 rounded-full bg-white border-2 border-zinc-900 overflow-hidden"
+                      >
+                        <ProductVisual
+                          images={item.referenceImg ? [item.referenceImg] : []}
+                          alt={item.referenceTitle}
+                          className="w-full h-full"
+                          iconSize={16}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-sm sm:text-base font-semibold truncate">
+                      {totalListQty} {totalListQty === 1 ? 'product' : 'products'} in your cart
+                    </div>
+                    <div className="text-xs text-zinc-300 truncate">
+                      See best supermarket, travel cost, and Celeste delivery
+                    </div>
+                  </div>
+                </div>
+
+                <span className="px-3.5 py-1.5 rounded-full bg-emerald-600 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1 shrink-0">
+                  Compare
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Clean Mobile 3-Tab Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xl border-t border-zinc-200 px-4 py-2">
         <div className="max-w-md mx-auto grid grid-cols-3 gap-2">
           {(
             [
-              { id: 'search', label: 'Search', icon: Search },
+              { id: 'search', label: 'Products', icon: Search },
               { id: 'nearby', label: 'Nearby', icon: Compass },
-              { id: 'plan', label: 'Trip Plan', icon: Route },
+              { id: 'plan', label: 'Cart & Trip', icon: Route },
             ] as const
           ).map((tab) => {
             const active = view === tab.id;
@@ -1172,7 +947,12 @@ export default function App() {
             return (
               <button
                 key={tab.id}
-                onClick={() => setView(tab.id)}
+                onClick={() => {
+                  if (tab.id === 'search' && view === 'search') {
+                    setSelectedGroup(null);
+                  }
+                  setView(tab.id);
+                }}
                 className={`flex flex-col items-center justify-center py-2 rounded-2xl transition-colors cursor-pointer ${
                   active ? 'bg-zinc-900 text-white' : 'text-zinc-500'
                 }`}

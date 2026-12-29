@@ -165,7 +165,44 @@ function parsePack(title, explicitSize = null, explicitUom = null, shelfPrice = 
   return { label: '', baseQty: 0, unitType: '' };
 }
 
-function buildRecord(storeId, rawTitle, shelfPrice, inStock, sourceUrl, explicitSize = null, explicitUom = null) {
+function encodeImageRef(storeId, rawImg) {
+  if (!rawImg || typeof rawImg !== 'string') return '';
+  const clean = decodeHtml(rawImg).trim();
+  if (!clean || /placeholder|no[_-]?image|default\.png/i.test(clean)) return '';
+  if (storeId === 'glomark') {
+    const file = clean.replace(/^.*\//, '');
+    return file ? `g:${file}` : '';
+  }
+  if (storeId === 'cargills') {
+    if (clean.startsWith('/VendorItems/MenuItems/')) {
+      return `c:${clean.slice('/VendorItems/MenuItems/'.length)}`;
+    }
+    if (clean.startsWith('/')) return `cr:${clean}`;
+    return clean.startsWith('http') ? clean : '';
+  }
+  if (storeId === 'spar') {
+    const prefix = 'https://cdn.shopify.com/s/files/1/0703/5574/6981/';
+    if (clean.startsWith(prefix)) return `s:${clean.slice(prefix.length)}`;
+    return clean.startsWith('http') ? clean : '';
+  }
+  if (storeId === 'arpico') {
+    const prefix = 'https://myarpico.com/image/';
+    if (clean.startsWith(prefix)) return `a:${clean.slice(prefix.length)}`;
+    return clean.startsWith('http') ? clean : '';
+  }
+  return clean.startsWith('http') ? clean : '';
+}
+
+function buildRecord(
+  storeId,
+  rawTitle,
+  shelfPrice,
+  inStock,
+  sourceUrl,
+  explicitSize = null,
+  explicitUom = null,
+  rawImage = ''
+) {
   const title = decodeHtml(rawTitle);
   const price = Math.round(Number(shelfPrice));
   if (!title || title.length < 2 || !Number.isFinite(price) || price < 10 || price > 250000) {
@@ -179,7 +216,9 @@ function buildRecord(storeId, rawTitle, shelfPrice, inStock, sourceUrl, explicit
     unitPrice = Math.round((price / pack.baseQty) * 1000);
   }
 
-  return {
+  const img = encodeImageRef(storeId, rawImage);
+
+  const rec = {
     s: storeId,
     t: title,
     b: brand,
@@ -190,6 +229,8 @@ function buildRecord(storeId, rawTitle, shelfPrice, inStock, sourceUrl, explicit
     k: inStock ? 1 : 0,
     url: sourceUrl,
   };
+  if (img) rec.img = img;
+  return rec;
 }
 
 // 1. Glomark full live catalog (6,000+ products in 1 GET)
@@ -211,7 +252,16 @@ async function fetchGlomarkFull() {
       if (!name || price <= 0) continue;
       const inStock = (Number(p?.stock || 0) > 0 && !p?.isOutOfStock) || Boolean(p?.outOfStockSelling);
       const slug = name.toLowerCase().replace(/ & /g, '-').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      const rec = buildRecord('glomark', name, price, inStock, `https://glomark.lk/${slug}/p/${p.id}`);
+      const rec = buildRecord(
+        'glomark',
+        name,
+        price,
+        inStock,
+        `https://glomark.lk/${slug}/p/${p.id}`,
+        null,
+        null,
+        p?.image || ''
+      );
       if (rec) out.push(rec);
     }
   } catch (err) {
@@ -252,7 +302,8 @@ async function fetchCargillsCatalog() {
               true,
               `https://cargillsonline.com/ProductDetails?ID=${encodeURIComponent(r.EnId || r.Id)}`,
               r.UnitSize,
-              r.Uom
+              r.Uom,
+              r.ItemImage || ''
             );
             if (rec) byId.set(String(r.Id), rec);
           }
@@ -288,7 +339,10 @@ async function fetchSparCatalog() {
               p.title,
               parseFloat(p.price),
               Boolean(p.available),
-              `https://spar2u.lk${String(p.url || '').split('?')[0]}`
+              `https://spar2u.lk${String(p.url || '').split('?')[0]}`,
+              null,
+              null,
+              p.image || p.featured_image?.url || ''
             );
             if (rec) byHandle.set(p.handle, rec);
           }
@@ -321,6 +375,7 @@ async function fetchArpicoCatalog() {
           for (let c = 1; c < cards.length; c++) {
             const block = cards[c].slice(0, 3200);
             const titleMatch = block.match(/class="product-title"[^>]*>\s*<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/i);
+            const imgMatch = block.match(/<img[^>]+src="(https?:\/\/myarpico\.com\/image\/[^"]+)"/i);
             const priceMatch =
               block.match(/class="price-new"[^>]*>[^0-9]*([0-9,]+(?:\.[0-9]{2})?)/i) ||
               block.match(/class="price"[^>]*>[^0-9]*([0-9,]+(?:\.[0-9]{2})?)/i);
@@ -330,7 +385,7 @@ async function fetchArpicoCatalog() {
             const title = decodeHtml(titleMatch[2]);
             const price = parseFloat(priceMatch[1].replace(/,/g, ''));
             const outOfStock = /out[\s-]of[\s-]stock/i.test(block);
-            const rec = buildRecord('arpico', title, price, !outOfStock, href);
+            const rec = buildRecord('arpico', title, price, !outOfStock, href, null, null, imgMatch ? imgMatch[1] : '');
             if (rec) byUrl.set(href, rec);
           }
         } catch {
