@@ -2,32 +2,35 @@ import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { SUPERMARKET_MAP } from '../data/supermarkets';
 import { formatLkr } from '../utils/analytics';
+import type { RoadRouteInfo } from '../types/catalog';
 import type { SupermarketId, UserLocation } from '../types/market';
 
-export interface MapStorePoint {
+export interface MapStoreNode {
   supermarketId: SupermarketId;
   branchName: string;
   lat: number;
   lng: number;
   distanceKm: number;
+  driveMinutes: number;
   priceLkr: number | null;
-  totalWithTravelLkr: number | null;
-  isLowest: boolean;
+  isWinner: boolean;
   statusLabel: string;
 }
 
-interface SupermarketMapProps {
+interface RoadRouteMapProps {
   userLocation: UserLocation;
-  stores: MapStorePoint[];
+  stores: MapStoreNode[];
   selectedStoreId: SupermarketId | null;
   onSelectStore: (id: SupermarketId) => void;
+  activeRoute: RoadRouteInfo | null;
 }
 
-export const SupermarketMap: React.FC<SupermarketMapProps> = ({
+export const RoadRouteMap: React.FC<RoadRouteMapProps> = ({
   userLocation,
   stores,
   selectedStoreId,
   onSelectStore,
+  activeRoute,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -43,14 +46,12 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
       attributionControl: true,
     });
 
-    // Free OpenStreetMap standard tiles styled softly via CSS filter (zero API key needed)
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 18,
       attribution: '&copy; OpenStreetMap',
     }).addTo(map);
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
-
     const group = L.layerGroup().addTo(map);
     mapRef.current = map;
     layerGroupRef.current = group;
@@ -69,23 +70,49 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
 
     group.clearLayers();
 
-    // Soft 2 km guide ring
+    // Subtle 2 km guide circle
     L.circle([userLocation.lat, userLocation.lng], {
       radius: 2000,
       color: '#065F46',
-      weight: 1.2,
-      opacity: 0.25,
+      weight: 1,
+      opacity: 0.22,
       fillColor: '#10B981',
-      fillOpacity: 0.05,
+      fillOpacity: 0.04,
       dashArray: '5 6',
     }).addTo(group);
 
-    // User location pulsing marker
+    // Draw real OSRM street-by-street route path to selected supermarket
+    if (activeRoute && activeRoute.coordinates.length >= 2) {
+      const routeColor = selectedStoreId
+        ? SUPERMARKET_MAP[selectedStoreId].brandColor
+        : '#065F46';
+
+      // Soft outer halo for legibility on street tiles
+      L.polyline(activeRoute.coordinates, {
+        color: '#FFFFFF',
+        weight: 8,
+        opacity: 0.85,
+        lineJoin: 'round',
+        lineCap: 'round',
+      }).addTo(group);
+
+      // Foreground road route line
+      L.polyline(activeRoute.coordinates, {
+        color: routeColor,
+        weight: 4.5,
+        opacity: 0.95,
+        dashArray: activeRoute.isRealRoadRoute ? undefined : '7 7',
+        lineJoin: 'round',
+        lineCap: 'round',
+      }).addTo(group);
+    }
+
+    // Pulsing user location marker
     const userIcon = L.divIcon({
       className: 'mila-user-pin',
       html: `
         <div style="position:relative;width:26px;height:26px;display:flex;align-items:center;justify-content:center;">
-          <span style="position:absolute;width:30px;height:30px;border-radius:9999px;background:rgba(6,95,70,0.25);animation:ping 1.8s cubic-bezier(0,0,0.2,1) infinite;"></span>
+          <span style="position:absolute;width:30px;height:30px;border-radius:9999px;background:rgba(6,95,70,0.26);animation:ping 1.8s cubic-bezier(0,0,0.2,1) infinite;"></span>
           <span style="width:15px;height:15px;border-radius:9999px;background:#065F46;border:3px solid #FFFFFF;box-shadow:0 2px 8px rgba(0,0,0,0.3);"></span>
         </div>
       `,
@@ -93,18 +120,15 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
       iconAnchor: [13, 13],
     });
 
-    L.marker([userLocation.lat, userLocation.lng], { icon: userIcon, zIndexOffset: 600 })
+    L.marker([userLocation.lat, userLocation.lng], { icon: userIcon, zIndexOffset: 700 })
       .bindTooltip(`You (${userLocation.label})`, { direction: 'top', offset: [0, -12] })
       .addTo(group);
 
     const bounds = L.latLngBounds([[userLocation.lat, userLocation.lng]]);
-
-    // Gently separate pins that sit very close to one another or to the user marker
     const placed: Array<{ lat: number; lng: number }> = [
       { lat: userLocation.lat, lng: userLocation.lng },
     ];
 
-    // Prioritize live priced stores first so they claim best anchor positions
     const ordered = [...stores].sort((a, b) => {
       if (a.priceLkr !== null && b.priceLkr === null) return -1;
       if (a.priceLkr === null && b.priceLkr !== null) return 1;
@@ -117,8 +141,6 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
 
       let displayLat = pt.lat;
       let displayLng = pt.lng;
-
-      // Check proximity against already-placed pins and nudge slightly in radial steps if overlapping
       for (let attempt = 0; attempt < 6; attempt++) {
         const tooClose = placed.some(
           (p) => Math.abs(p.lat - displayLat) < 0.0038 && Math.abs(p.lng - displayLng) < 0.0068
@@ -134,22 +156,7 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
         bounds.extend([pt.lat, pt.lng]);
       }
 
-      if (isSelected) {
-        L.polyline(
-          [
-            [userLocation.lat, userLocation.lng],
-            [pt.lat, pt.lng],
-          ],
-          {
-            color: store.brandColor,
-            weight: 3,
-            opacity: 0.8,
-            dashArray: '6 6',
-          }
-        ).addTo(group);
-      }
-
-      const bg = pt.isLowest
+      const bg = pt.isWinner
         ? '#065F46'
         : isSelected
         ? '#18181B'
@@ -157,10 +164,10 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
         ? '#FFFFFF'
         : '#F4F4F5';
       const fg =
-        pt.isLowest || isSelected ? '#FFFFFF' : pt.priceLkr !== null ? '#18181B' : '#71717A';
+        pt.isWinner || isSelected ? '#FFFFFF' : pt.priceLkr !== null ? '#18181B' : '#71717A';
       const border = isSelected
         ? store.brandColor
-        : pt.isLowest
+        : pt.isWinner
         ? '#065F46'
         : 'rgba(24,24,27,0.18)';
 
@@ -178,7 +185,7 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
             background:${bg};
             color:${fg};
             border:2px solid ${border};
-            box-shadow:0 4px 12px rgba(24,24,27,${isSelected ? '0.25' : '0.14'});
+            box-shadow:0 4px 12px rgba(24,24,27,${isSelected ? '0.26' : '0.14'});
             white-space:nowrap;
             font-family:Outfit,sans-serif;
             font-size:12.5px;
@@ -197,7 +204,7 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
 
       const marker = L.marker([displayLat, displayLng], {
         icon: pinIcon,
-        zIndexOffset: isSelected ? 450 : pt.isLowest ? 350 : pt.priceLkr !== null ? 250 : 120,
+        zIndexOffset: isSelected ? 500 : pt.isWinner ? 380 : pt.priceLkr !== null ? 260 : 120,
       }).addTo(group);
 
       marker.on('click', () => onSelectStore(pt.supermarketId));
@@ -206,20 +213,34 @@ export const SupermarketMap: React.FC<SupermarketMapProps> = ({
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [54, 54], maxZoom: 14, animate: true });
     }
-  }, [userLocation, stores, selectedStoreId, onSelectStore]);
+  }, [userLocation, stores, selectedStoreId, activeRoute, onSelectStore]);
+
+  const selectedNode = stores.find((s) => s.supermarketId === selectedStoreId);
 
   return (
-    <div className="mila-map-container relative isolate z-0 w-full h-[350px] sm:h-[400px] rounded-3xl overflow-hidden border border-zinc-200/90 bg-[#F4F4F0]">
+    <div className="mila-map-container relative isolate z-0 w-full h-[360px] sm:h-[420px] rounded-3xl overflow-hidden border border-zinc-200/90 bg-[#F4F4F0]">
       <div ref={containerRef} className="w-full h-full z-0" />
 
-      {/* Contained Floating Legend (stays inside map isolate context so modals always float above) */}
+      {/* Top Left Origin Pill */}
       <div className="pointer-events-none absolute top-3.5 left-3.5 z-[400] bg-white/95 backdrop-blur-md border border-zinc-200/80 rounded-2xl px-3.5 py-2 shadow-sm text-sm text-zinc-700 flex items-center gap-2.5">
         <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-900">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-800" />
           {userLocation.label}
         </span>
-        <span className="text-zinc-400">Tap any store pin</span>
+        <span className="text-zinc-400">Tap any store to show road path</span>
       </div>
+
+      {/* Bottom Left Active Road Path Readout */}
+      {selectedNode && activeRoute && (
+        <div className="pointer-events-none absolute bottom-3.5 left-3.5 z-[400] bg-zinc-900/92 backdrop-blur-md text-white rounded-2xl px-4 py-2.5 shadow-lg text-sm space-y-0.5 max-w-[85%]">
+          <div className="font-semibold">
+            Route to {selectedNode.branchName}
+          </div>
+          <div className="text-zinc-300 text-xs sm:text-sm tabular-nums">
+            {activeRoute.distanceKm} km each way ({Number((activeRoute.distanceKm * 2).toFixed(1))} km round trip) and about {activeRoute.driveMinutes} min drive
+          </div>
+        </div>
+      )}
     </div>
   );
 };
