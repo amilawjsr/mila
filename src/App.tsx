@@ -604,8 +604,8 @@ export default function App() {
                         type="text"
                         value={query}
                         onChange={(e) => handleQueryChange(e.target.value)}
-                        placeholder="Search any product in English or Sinhala (Fresh Milk, Garlic, Parippu, Milo)..."
-                        className="w-full pl-14 pr-12 py-4 sm:py-5 rounded-3xl bg-white border border-zinc-200 shadow-[0_4px_20px_rgba(24,24,27,0.04)] text-lg sm:text-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-emerald-800 focus:ring-4 focus:ring-emerald-800/10 transition-all"
+                        placeholder="Search products or brands (Milk, Garlic, Parippu)..."
+                        className="w-full pl-14 pr-12 py-4 sm:py-5 rounded-3xl bg-white border border-zinc-200 shadow-[0_4px_20px_rgba(24,24,27,0.04)] text-base sm:text-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-emerald-800 focus:ring-4 focus:ring-emerald-800/10 transition-all"
                       />
                       {query && (
                         <button

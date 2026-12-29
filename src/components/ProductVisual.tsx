@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Milk,
   Carrot,
@@ -54,6 +54,8 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
 }) => {
   const [attemptIdx, setAttemptIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const prevSigRef = useRef<string>('');
 
   // Build expanded URL candidates (including Glomark original URL fallback if 140-140 is missing)
   const candidateUrls: string[] = [];
@@ -69,14 +71,25 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
     }
   }
 
-  // Reset attempt index when image list changes
+  // Only reset attempt index when image list actually changes (never clobber cached onLoad on mount)
   const imgSignature = images.join('|');
   useEffect(() => {
-    setAttemptIdx(0);
-    setLoaded(false);
+    if (prevSigRef.current && prevSigRef.current !== imgSignature) {
+      setAttemptIdx(0);
+      setLoaded(false);
+    }
+    prevSigRef.current = imgSignature;
   }, [imgSignature]);
 
   const resolvedUrl = candidateUrls[attemptIdx] || null;
+
+  // Detect images already loaded synchronously from browser cache
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [resolvedUrl]);
 
   if (resolvedUrl) {
     return (
@@ -84,9 +97,10 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
         className={`relative flex items-center justify-center bg-white overflow-hidden ${className}`}
       >
         {!loaded && (
-          <div className="absolute inset-2 rounded-xl bg-zinc-100 animate-pulse" />
+          <div className="absolute inset-2 rounded-xl bg-zinc-100/80 animate-pulse" />
         )}
         <img
+          ref={imgRef}
           src={resolvedUrl}
           alt={alt}
           loading={eager ? 'eager' : 'lazy'}
@@ -101,9 +115,7 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
               setAttemptIdx(candidateUrls.length);
             }
           }}
-          className={`relative z-10 w-full h-full object-contain p-2 transition-all duration-300 group-hover:scale-105 ${
-            loaded ? 'opacity-100' : 'opacity-0'
-          }`}
+          className="relative z-10 w-full h-full object-contain p-2 transition-transform duration-300 group-hover:scale-105"
         />
       </div>
     );
