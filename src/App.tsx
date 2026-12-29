@@ -17,6 +17,7 @@ import {
   Loader2,
   Store,
   ShoppingBag,
+  Compass,
 } from 'lucide-react';
 import { PRESET_LOCATIONS, findNearestBranch } from './data/branches';
 import { SUPERMARKETS, SUPERMARKET_MAP } from './data/supermarkets';
@@ -29,6 +30,8 @@ import { detectExactBrowserLocation } from './utils/locationService';
 import { MilaLogo } from './components/MilaLogo';
 import { SupermarketLogo } from './components/SupermarketLogo';
 import { AnimatedPrice } from './components/AnimatedNumber';
+import { WelcomeSpotlight } from './components/WelcomeSpotlight';
+import { NearbyExplorer } from './components/NearbyExplorer';
 import {
   GoVsOrderPlanner,
   type StoreRoutineInput,
@@ -41,7 +44,7 @@ import type {
 } from './types/catalog';
 import type { SupermarketId, TravelMode, UserLocation } from './types/market';
 
-type AppView = 'search' | 'plan';
+type AppView = 'search' | 'nearby' | 'plan';
 
 const QUICK_SEARCHES = [
   'Fresh Milk',
@@ -77,6 +80,7 @@ export default function App() {
   const [catalog, setCatalog] = useState<FullCatalogPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [showWelcome, setShowWelcome] = useState<boolean>(true);
   const [view, setView] = useState<AppView>('search');
   const [query, setQuery] = useState<string>('Fresh Milk');
   const [brandFilter, setBrandFilter] = useState<string>('ALL');
@@ -102,13 +106,24 @@ export default function App() {
       );
   }, []);
 
-  // Live semantic search across all 10,000+ products in <15ms
+  // Keyboard shortcut: Cmd/Ctrl + K summons the Spotlight composer anytime
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowWelcome(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Live semantic search across all 10,303 products
   const rawHits = useMemo(() => {
     if (!catalog || !query.trim()) return [];
     return semanticSearchCatalog(catalog.products, query, 180);
   }, [catalog, query]);
 
-  // Extract all verified brands present in current search results
   const availableBrands = useMemo(() => {
     const counts = new Map<string, number>();
     for (const h of rawHits) {
@@ -127,14 +142,12 @@ export default function App() {
     return list.filter((p) => p.b === brandFilter);
   }, [rawHits, brandFilter]);
 
-  // Group matched products by live supermarket
   const storeResults = useMemo(() => {
     if (!catalog) return [];
     return catalog.liveSupermarkets.map((storeId) => {
       const storeProds = filteredProducts
         .filter((p) => p.s === storeId)
         .sort((a, b) => {
-          // Compare by normalized unit price when both share unit type, otherwise by shelf price
           if (a.u > 0 && b.u > 0 && a.ut === b.ut) return a.u - b.u;
           return a.p - b.p;
         });
@@ -175,7 +188,6 @@ export default function App() {
       ? highestStoreOverall.best!.p - bestStoreOverall.best!.p
       : 0;
 
-  // Build StoreRoutineInputs for GoVsOrderPlanner (uses full Shopping List if non-empty, else current search!)
   const { routineInputs, routineContextLabel } = useMemo(() => {
     if (!catalog) {
       return { routineInputs: [] as StoreRoutineInput[], routineContextLabel: '' };
@@ -216,7 +228,6 @@ export default function App() {
       };
     }
 
-    // Single search product fallback
     const inputs: StoreRoutineInput[] = availableStores.map((row) => ({
       supermarketId: row.supermarketId,
       goodsTotal: row.best!.p,
@@ -244,11 +255,13 @@ export default function App() {
       if (exists) {
         return prev.map((i) => (i.id === id ? { ...i, qty: i.qty + 1 } : i));
       }
+      const alreadyHasBrand =
+        prod.b && prod.t.toLowerCase().includes(prod.b.toLowerCase());
       return [
         ...prev,
         {
           id,
-          queryLabel: prod.b ? `${prod.b} ${prod.t}` : prod.t,
+          queryLabel: prod.b && !alreadyHasBrand ? `${prod.b} ${prod.t}` : prod.t,
           brandFilter: prod.b,
           referenceTitle: prod.t,
           referencePack: prod.q,
@@ -264,6 +277,10 @@ export default function App() {
         .map((i) => (i.id === id ? { ...i, qty: i.qty + delta } : i))
         .filter((i) => i.qty > 0)
     );
+  };
+
+  const handleRemoveListItem = (id: string) => {
+    setShoppingList((prev) => prev.filter((i) => i.id !== id));
   };
 
   const handleQuickGPS = async () => {
@@ -304,69 +321,115 @@ export default function App() {
     );
   }
 
+  const verifiedLabel = formatVerifiedStamp(catalog.verifiedAt);
+
+  // Stage 1: Visually magnetic Spotlight Welcome Composer
+  if (showWelcome) {
+    return (
+      <>
+        <WelcomeSpotlight
+          catalog={catalog}
+          location={location}
+          quickLocating={quickLocating}
+          onQuickGPS={handleQuickGPS}
+          onOpenLocationModal={() => setLocationModalOpen(true)}
+          shoppingList={shoppingList}
+          onAddProduct={handleAddProductToList}
+          onRemoveListItem={handleRemoveListItem}
+          onStartCompare={(searchTerm) => {
+            if (shoppingList.length >= 2) {
+              setQuery(searchTerm || shoppingList[0].queryLabel);
+              setView('plan');
+            } else {
+              setQuery(searchTerm || 'Fresh Milk');
+              setBrandFilter('ALL');
+              setView('search');
+            }
+            setShowWelcome(false);
+          }}
+          onSkipToSite={() => {
+            setView('search');
+            setShowWelcome(false);
+          }}
+          onOpenNearby={() => {
+            setView('nearby');
+            setShowWelcome(false);
+          }}
+          verifiedLabel={verifiedLabel}
+        />
+
+        <LocationModal
+          open={locationModalOpen}
+          onClose={() => setLocationModalOpen(false)}
+          currentLocation={location}
+          onSelectLocation={setLocation}
+          travelMode={modalTravelMode}
+          onSelectTravelMode={setModalTravelMode}
+        />
+      </>
+    );
+  }
+
   const offlineSupermarkets = SUPERMARKETS.filter(
     (s) => !catalog.liveSupermarkets.includes(s.id)
   );
 
   return (
     <div className="min-h-screen bg-[#FAFAF8] text-zinc-900 pb-28 sm:pb-16">
-      {/* Minimal Header */}
+      {/* Minimal Sticky Header */}
       <header className="sticky top-0 z-30 bg-[#FAFAF8]/94 backdrop-blur-xl border-b border-zinc-200/70">
         <div className="max-w-5xl mx-auto px-5 sm:px-6 h-20 flex items-center justify-between gap-3">
           <button
-            onClick={() => setView('search')}
+            onClick={() => setShowWelcome(true)}
             className="text-left cursor-pointer focus:outline-none"
+            title="Return to Spotlight search"
           >
             <MilaLogo />
           </button>
 
-          {/* Clean 2-Tab Navigation (Desktop) */}
-          <nav className="hidden md:flex items-center gap-2">
-            <button
-              onClick={() => setView('search')}
-              className={`relative px-4 py-2 rounded-full text-base font-medium transition-colors cursor-pointer ${
-                view === 'search' ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'
-              }`}
-            >
-              {view === 'search' && (
-                <motion.span
-                  layoutId="mainNavPill"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 bg-white border border-zinc-200 rounded-full shadow-2xs"
-                />
-              )}
-              <span className="relative z-10">Search Prices</span>
-            </button>
-
-            <button
-              onClick={() => setView('plan')}
-              className={`relative px-4 py-2 rounded-full text-base font-medium transition-colors cursor-pointer ${
-                view === 'plan' ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'
-              }`}
-            >
-              {view === 'plan' && (
-                <motion.span
-                  layoutId="mainNavPill"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 bg-white border border-zinc-200 rounded-full shadow-2xs"
-                />
-              )}
-              <span className="relative z-10 inline-flex items-center gap-2">
-                <span>Trip and Order Plan</span>
-                {totalListQty > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-800 text-white text-xs font-semibold">
-                    {totalListQty}
+          {/* Clean 3-Destination Navigation (Desktop) */}
+          <nav className="hidden md:flex items-center gap-1.5">
+            {(
+              [
+                { id: 'search', label: 'Search' },
+                { id: 'nearby', label: 'Nearby' },
+                { id: 'plan', label: 'Trip Plan' },
+              ] as const
+            ).map((tab) => {
+              const active = view === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setView(tab.id)}
+                  className={`relative px-4 py-2 rounded-full text-base font-medium transition-colors cursor-pointer ${
+                    active ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="mainNavPill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 bg-white border border-zinc-200 rounded-full shadow-2xs"
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-1.5">
+                    {tab.label}
+                    {tab.id === 'plan' && totalListQty > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-800 text-white text-xs font-semibold">
+                        {totalListQty}
+                      </span>
+                    )}
                   </span>
-                )}
-              </span>
-            </button>
+                </button>
+              );
+            })}
           </nav>
 
           {/* Location Pill + Live GPS Button */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => setLocationModalOpen(true)}
-              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-full bg-white hover:bg-zinc-50 border border-zinc-200 text-sm font-medium text-zinc-800 shadow-2xs transition-colors cursor-pointer max-w-[155px] sm:max-w-[230px]"
+              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-full bg-white hover:bg-zinc-50 border border-zinc-200 text-sm font-medium text-zinc-800 shadow-2xs transition-colors cursor-pointer max-w-[155px] sm:max-w-[220px]"
               title="Set your exact location"
             >
               <MapPin
@@ -407,29 +470,38 @@ export default function App() {
               transition={{ duration: 0.22 }}
               className="space-y-8"
             >
-              {/* Search-First Hero Box */}
+              {/* Search Box */}
               <section className="space-y-4">
-                <div className="space-y-2">
-                  <h1 className="font-display text-3xl sm:text-5xl font-bold text-zinc-900">
-                    What do you want to buy?
-                  </h1>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500">
-                    <span className="inline-flex items-center gap-1.5 text-emerald-800 font-semibold">
-                      <ShieldCheck className="w-4 h-4" />
-                      {catalog.totalProducts.toLocaleString()} live verified products
-                    </span>
-                    <span>{formatVerifiedStamp(catalog.verifiedAt)}</span>
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h1 className="font-display text-3xl sm:text-4xl font-bold text-zinc-900">
+                      Compare verified prices
+                    </h1>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500 mt-1">
+                      <span className="inline-flex items-center gap-1.5 text-emerald-800 font-semibold">
+                        <ShieldCheck className="w-4 h-4" />
+                        {catalog.totalProducts.toLocaleString()} live products
+                      </span>
+                      <span>{verifiedLabel}</span>
+                    </div>
                   </div>
+
+                  <button
+                    onClick={() => setView('nearby')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-zinc-200 hover:border-zinc-300 text-sm font-medium text-zinc-800 cursor-pointer"
+                  >
+                    <Compass className="w-4 h-4 text-emerald-700" />
+                    Find supermarkets nearby
+                  </button>
                 </div>
 
-                {/* Live Instant Semantic Search Input */}
                 <div className="relative">
                   <Search className="w-6 h-6 text-zinc-400 absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={query}
                     onChange={(e) => handleQueryChange(e.target.value)}
-                    placeholder="Type anything in English or Sinhala (Fresh Milk, Ambewela, Parippu, Milo, Sunlight)..."
+                    placeholder="Type anything in English or Sinhala (Fresh Milk, Ambewela, Parippu, Milo)..."
                     className="w-full pl-14 pr-12 py-4 sm:py-5 rounded-3xl bg-white border border-zinc-200 shadow-[0_4px_20px_rgba(24,24,27,0.04)] text-lg sm:text-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-emerald-800 focus:ring-4 focus:ring-emerald-800/10 transition-all"
                   />
                   {query && (
@@ -443,7 +515,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Quick Starter Chips */}
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                   {QUICK_SEARCHES.map((term) => {
                     const active = query.trim().toLowerCase() === term.toLowerCase();
@@ -464,7 +535,7 @@ export default function App() {
                 </div>
               </section>
 
-              {/* Compact Active Shopping List Strip (Appears as soon as user adds 1+ items!) */}
+              {/* Shopping List Strip */}
               {shoppingList.length > 0 && (
                 <section className="editorial-card rounded-3xl p-5 bg-emerald-50/40 border-emerald-200/90 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -512,7 +583,7 @@ export default function App() {
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => handleUpdateListQty(entry.id, -entry.qty)}
+                            onClick={() => handleRemoveListItem(entry.id)}
                             className="p-0.5 text-zinc-400 hover:text-rose-600 ml-0.5 cursor-pointer"
                             aria-label="Remove"
                           >
@@ -525,10 +596,9 @@ export default function App() {
                 </section>
               )}
 
-              {/* Search Results Area */}
+              {/* Comparison Results */}
               {query.trim() ? (
                 <section className="space-y-6">
-                  {/* Dynamic Brand Filter Chips */}
                   {availableBrands.length > 1 && (
                     <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                       <button
@@ -557,7 +627,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Quick Instant Answer Banner */}
                   {bestStoreOverall ? (
                     <div className="editorial-card rounded-3xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6">
                       <div className="flex items-center gap-4">
@@ -591,17 +660,22 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="editorial-card rounded-3xl p-8 text-center space-y-2">
+                    <div className="editorial-card rounded-3xl p-8 text-center space-y-3">
                       <div className="font-display text-2xl font-bold text-zinc-900">
                         No verified online matches found for &ldquo;{query.trim()}&rdquo;
                       </div>
                       <p className="text-base text-zinc-500">
                         Try a broader word like Fresh Milk, Rice, Dhal, Garlic, Soap, Biscuit, or Tea.
                       </p>
+                      <button
+                        onClick={() => handleQueryChange('Fresh Milk')}
+                        className="px-5 py-2.5 rounded-full bg-zinc-900 text-white text-sm font-semibold cursor-pointer"
+                      >
+                        Reset search
+                      </button>
                     </div>
                   )}
 
-                  {/* Inline Progressive Disclosure: Go vs Order + Real Road Map */}
                   <AnimatePresence>
                     {showInlinePlanner && availableStores.length > 0 && (
                       <motion.div
@@ -621,7 +695,6 @@ export default function App() {
                     )}
                   </AnimatePresence>
 
-                  {/* Supermarket-by-Supermarket Verified Price List */}
                   {availableStores.length > 0 && (
                     <div className="editorial-card rounded-3xl overflow-hidden divide-y divide-zinc-100">
                       {availableStores.map((row, idx) => {
@@ -708,9 +781,7 @@ export default function App() {
                                       <span>
                                         Nearest branch <strong className="text-zinc-900">{row.branchName}</strong> ({row.distanceKm} km)
                                       </span>
-                                      <span className="text-xs text-zinc-500">
-                                        {formatVerifiedStamp(catalog.verifiedAt)}
-                                      </span>
+                                      <span className="text-xs text-zinc-500">{verifiedLabel}</span>
                                     </div>
 
                                     {row.products.slice(0, 14).map((prod, pIdx) => {
@@ -789,7 +860,6 @@ export default function App() {
                         );
                       })}
 
-                      {/* Live online supermarkets without a match for this search */}
                       {missingStores.map((row) => {
                         const store = SUPERMARKET_MAP[row.supermarketId];
                         return (
@@ -818,7 +888,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Honest Unlisted Supermarkets Transparency Card */}
+                  {/* Honest Offline Chains Card */}
                   <div className="rounded-3xl border border-zinc-200/80 bg-white/80 p-5 sm:p-6 space-y-3">
                     <div className="flex items-center gap-2 text-base font-semibold text-zinc-800">
                       <Store className="w-5 h-5 text-zinc-500" />
@@ -882,6 +952,17 @@ export default function App() {
             </motion.div>
           )}
 
+          {view === 'nearby' && (
+            <NearbyExplorer
+              key="view-nearby"
+              userLocation={location}
+              onOpenLocationModal={() => setLocationModalOpen(true)}
+              onQuickGPS={handleQuickGPS}
+              quickLocating={quickLocating}
+              onJumpToSearch={() => setView('search')}
+            />
+          )}
+
           {view === 'plan' && (
             <motion.div
               key="view-plan"
@@ -891,12 +972,11 @@ export default function App() {
               transition={{ duration: 0.22 }}
               className="space-y-6"
             >
-              {/* Shopping list quick editor if items exist */}
               {shoppingList.length > 0 && (
                 <div className="editorial-card rounded-3xl p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-base font-semibold text-zinc-900">
-                      Planning full routine for {totalListQty} selected {totalListQty === 1 ? 'item' : 'items'}
+                      Planning full trip for {totalListQty} selected {totalListQty === 1 ? 'item' : 'items'}
                     </div>
                     <button
                       onClick={() => setView('search')}
@@ -914,7 +994,7 @@ export default function App() {
                         <span className="font-medium">{entry.referenceTitle}</span>
                         <span className="text-xs font-semibold text-zinc-500">x{entry.qty}</span>
                         <button
-                          onClick={() => handleUpdateListQty(entry.id, -entry.qty)}
+                          onClick={() => handleRemoveListItem(entry.id)}
                           className="text-zinc-400 hover:text-rose-600 cursor-pointer"
                           aria-label="Remove"
                         >
@@ -941,41 +1021,46 @@ export default function App() {
           <div>
             Mila checks {catalog.totalProducts.toLocaleString()} live products across Cargills Food City, SPAR, Glomark, and Arpico Supercentre every 2 hours.
           </div>
-          <div>{formatVerifiedStamp(catalog.verifiedAt)}</div>
+          <div>{verifiedLabel}</div>
         </footer>
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xl border-t border-zinc-200 px-6 py-2.5">
-        <div className="max-w-md mx-auto grid grid-cols-2 gap-3">
-          <button
-            onClick={() => setView('search')}
-            className={`flex items-center justify-center gap-2 py-2.5 rounded-2xl text-sm font-semibold transition-colors cursor-pointer ${
-              view === 'search' ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600'
-            }`}
-          >
-            <Search className="w-4 h-4" />
-            Search Prices
-          </button>
-
-          <button
-            onClick={() => setView('plan')}
-            className={`flex items-center justify-center gap-2 py-2.5 rounded-2xl text-sm font-semibold transition-colors cursor-pointer ${
-              view === 'plan' ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600'
-            }`}
-          >
-            <Route className="w-4 h-4" />
-            Trip &amp; Order
-            {totalListQty > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-xs">
-                {totalListQty}
-              </span>
-            )}
-          </button>
+      {/* Clean Mobile 3-Tab Bottom Navigation */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xl border-t border-zinc-200 px-4 py-2">
+        <div className="max-w-md mx-auto grid grid-cols-3 gap-2">
+          {(
+            [
+              { id: 'search', label: 'Search', icon: Search },
+              { id: 'nearby', label: 'Nearby', icon: Compass },
+              { id: 'plan', label: 'Trip Plan', icon: Route },
+            ] as const
+          ).map((tab) => {
+            const active = view === tab.id;
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setView(tab.id)}
+                className={`flex flex-col items-center justify-center py-2 rounded-2xl transition-colors cursor-pointer ${
+                  active ? 'bg-zinc-900 text-white' : 'text-zinc-500'
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="w-5 h-5" />
+                  {tab.id === 'plan' && totalListQty > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center">
+                      {totalListQty}
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs font-semibold mt-1">{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </nav>
 
-      {/* Exact GPS & Address Modal */}
+      {/* Location Modal */}
       <LocationModal
         open={locationModalOpen}
         onClose={() => setLocationModalOpen(false)}

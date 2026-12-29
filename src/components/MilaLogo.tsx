@@ -68,11 +68,11 @@ export const MilaLogo: React.FC<MilaLogoProps> = ({ className = '' }) => {
         <circle cx="32.5" cy="11.5" r="3.2" fill="url(#milaGold)" />
       </svg>
 
-      <div className="flex flex-col">
-        <span className="font-display text-[26px] font-bold tracking-tight text-zinc-900 leading-none">
+      <div className="flex flex-col shrink-0">
+        <span className="font-display text-[26px] font-bold tracking-tight text-zinc-900 leading-none whitespace-nowrap">
           Mila
         </span>
-        <span className="text-[12px] font-medium text-zinc-500 tracking-wide mt-0.5 leading-none">
+        <span className="text-[12px] font-medium text-zinc-500 tracking-wide mt-0.5 leading-none whitespace-nowrap">
           Sri Lanka Prices
         </span>
       </div>
