@@ -32,6 +32,7 @@ import { SupermarketLogo } from './components/SupermarketLogo';
 import { AnimatedPrice } from './components/AnimatedNumber';
 import { WelcomeSpotlight } from './components/WelcomeSpotlight';
 import { NearbyExplorer } from './components/NearbyExplorer';
+import { PriceComparisonVisual } from './components/PriceComparisonVisual';
 import {
   GoVsOrderPlanner,
   type StoreRoutineInput,
@@ -695,6 +696,25 @@ export default function App() {
                     )}
                   </AnimatePresence>
 
+                  {availableStores.length >= 2 && (
+                    <PriceComparisonVisual
+                      queryLabel={
+                        brandFilter === 'ALL' ? query.trim() : `${brandFilter} ${query.trim()}`
+                      }
+                      stores={availableStores.map((row) => ({
+                        supermarketId: row.supermarketId,
+                        productTitle: row.best!.t,
+                        productPrice: row.best!.p,
+                        unitPrice: row.best!.u,
+                        unitType: row.best!.ut,
+                        distanceKm: row.distanceKm,
+                      }))}
+                      onSelectStore={(id) =>
+                        setExpandedStore((curr) => (curr === id ? null : id))
+                      }
+                    />
+                  )}
+
                   {availableStores.length > 0 && (
                     <div className="editorial-card rounded-3xl overflow-hidden divide-y divide-zinc-100">
                       {availableStores.map((row, idx) => {
@@ -737,6 +757,9 @@ export default function App() {
                                       <span className="font-medium text-zinc-700 tabular-nums">
                                         {row.distanceKm} km
                                       </span>
+                                    </span>
+                                    <span className="text-amber-700 font-medium tabular-nums">
+                                      Est. travel +{formatLkr(Math.round((row.distanceKm * 2 / catalog.benchmarks.defaultCarKmPerLitre) * catalog.benchmarks.petrol92LkrPerLitre))}
                                     </span>
                                     <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                                       <ShieldCheck className="w-3.5 h-3.5" />

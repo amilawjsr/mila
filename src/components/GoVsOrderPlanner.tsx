@@ -12,6 +12,7 @@ import {
   AlertCircle,
   CheckCircle2,
   MapPin,
+  Tag,
 } from 'lucide-react';
 import { SUPERMARKETS, SUPERMARKET_MAP } from '../data/supermarkets';
 import { findNearestBranch } from '../data/branches';
@@ -70,10 +71,8 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
   const [petrolPrice, setPetrolPrice] = useState<number>(catalog.benchmarks.petrol92LkrPerLitre);
   const [selectedStoreId, setSelectedStoreId] = useState<SupermarketId | null>(null);
 
-  // Live OSRM road route cache per supermarket from current GPS location
   const [routesByStore, setRoutesByStore] = useState<Partial<Record<SupermarketId, RoadRouteInfo>>>({});
 
-  // Fetch real OSRM road routes for all 7 nearest branches whenever userLocation changes
   useEffect(() => {
     let cancelled = false;
     async function loadRoutes() {
@@ -114,33 +113,33 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
 
         let travelCost = 0;
         let roundTripMinutes = 0;
-        let travelFormula = '';
+        let travelShortLabel = '';
 
         switch (transport) {
           case 'car': {
             const litres = roundTripKm / Math.max(4, carKmPerL);
             travelCost = Math.round(litres * petrolPrice);
             roundTripMinutes = driveOneWayMin * 2;
-            travelFormula = `${roundTripKm} km round trip at ${carKmPerL} km/L (${litres.toFixed(2)} L petrol)`;
+            travelShortLabel = `${roundTripKm} km petrol (${carKmPerL} km/L)`;
             break;
           }
           case 'motorbike': {
             const litres = roundTripKm / Math.max(15, bikeKmPerL);
             travelCost = Math.round(litres * petrolPrice);
             roundTripMinutes = Math.max(4, Math.round(driveOneWayMin * 1.65));
-            travelFormula = `${roundTripKm} km round trip at ${bikeKmPerL} km/L (${litres.toFixed(2)} L petrol)`;
+            travelShortLabel = `${roundTripKm} km bike fuel (${bikeKmPerL} km/L)`;
             break;
           }
           case 'bicycle': {
             travelCost = 0;
             roundTripMinutes = Math.max(6, Math.round((roundTripKm / 15) * 60));
-            travelFormula = `${roundTripKm} km round trip cycling (zero fuel)`;
+            travelShortLabel = `${roundTripKm} km cycling`;
             break;
           }
           case 'walk': {
             travelCost = 0;
             roundTripMinutes = Math.max(6, Math.round((roundTripKm / 4.8) * 60));
-            travelFormula = `${roundTripKm} km round trip walking (zero fuel)`;
+            travelShortLabel = `${roundTripKm} km walking`;
             break;
           }
           case 'tuk': {
@@ -150,7 +149,7 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
             );
             travelCost = eachWay * 2;
             roundTripMinutes = Math.max(5, Math.round(driveOneWayMin * 1.85));
-            travelFormula = `PickMe or Uber Tuk estimate (${formatLkr(eachWay)} each way)`;
+            travelShortLabel = `Tuk (${formatLkr(eachWay)} each way)`;
             break;
           }
           case 'ride_car': {
@@ -160,15 +159,13 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
             );
             travelCost = eachWay * 2;
             roundTripMinutes = driveOneWayMin * 2;
-            travelFormula = `PickMe or Uber Car estimate (${formatLkr(eachWay)} each way)`;
+            travelShortLabel = `Ride car (${formatLkr(eachWay)} each way)`;
             break;
           }
         }
 
-        // Total routine time includes realistic ~10 min parking and checkout time
         const totalRoutineMinutes = roundTripMinutes + 10;
         const goAndBuyTotal = inp.goodsTotal + travelCost;
-
         const deliveryFee =
           catalog.benchmarks.supermarketDeliveryFees[inp.supermarketId] ?? 350;
         const orderOnlineTotal = inp.goodsTotal + deliveryFee;
@@ -182,11 +179,10 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
           roundTripMinutes,
           totalRoutineMinutes,
           travelCost,
-          travelFormula,
+          travelShortLabel,
           goAndBuyTotal,
           deliveryFee,
           orderOnlineTotal,
-          isRealRoadRoute: Boolean(route?.isRealRoadRoute),
         };
       })
       .sort((a, b) => {
@@ -204,7 +200,6 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
     })[0];
   }, [evaluatedStores]);
 
-  // Keep a valid default selected store so the road path always displays on the map
   const effectiveSelectedStore: SupermarketId | null =
     selectedStoreId || bestGo?.supermarketId || null;
 
@@ -232,7 +227,6 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
     ? routesByStore[effectiveSelectedStore] || null
     : null;
 
-  // Smart Human Verdict: Go & Buy vs Order Online
   const recommendation = useMemo(() => {
     if (!bestGo || !bestOrder) return null;
     const diffDeliveryMinusGo = bestOrder.orderOnlineTotal - bestGo.goAndBuyTotal;
@@ -241,7 +235,7 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
       return {
         winner: 'order' as const,
         headline: `Order online from ${SUPERMARKET_MAP[bestOrder.supermarketId].name}`,
-        reason: `Ordering online (${formatLkr(bestOrder.orderOnlineTotal)}) actually costs ${formatLkr(Math.abs(diffDeliveryMinusGo))} less than going yourself and saves you ${bestGo.totalRoutineMinutes} minutes and ${bestGo.roundTripKm} km of travel.`,
+        reason: `Ordering online saves you ${formatLkr(Math.abs(diffDeliveryMinusGo))} compared to travelling AND saves ${bestGo.totalRoutineMinutes} minutes.`,
       };
     }
 
@@ -249,32 +243,32 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
       return {
         winner: 'order' as const,
         headline: `Order online from ${SUPERMARKET_MAP[bestOrder.supermarketId].name} to save time`,
-        reason: `Going yourself only saves ${formatLkr(diffDeliveryMinusGo)}, while taking about ${bestGo.totalRoutineMinutes} minutes (${bestGo.roundTripKm} km round trip). Direct delivery saves your time and effort.`,
+        reason: `Going yourself only saves ${formatLkr(diffDeliveryMinusGo)} while taking about ${bestGo.totalRoutineMinutes} minutes (${bestGo.roundTripKm} km round trip).`,
       };
     }
 
     return {
       winner: 'go' as const,
       headline: `Go and buy at ${bestGo.branchName}`,
-      reason: `Going yourself costs ${formatLkr(bestGo.goAndBuyTotal)} total (${bestGo.roundTripKm} km round trip, about ${bestGo.totalRoutineMinutes} minutes) and saves ${formatLkr(diffDeliveryMinusGo)} compared to online delivery.`,
+      reason: `Products cost ${formatLkr(bestGo.goodsTotal)} plus ${formatLkr(bestGo.travelCost)} for travel, saving you ${formatLkr(diffDeliveryMinusGo)} over delivery for ${bestGo.totalRoutineMinutes} minutes of your time.`,
     };
   }, [bestGo, bestOrder]);
 
-  const maxCostBar = Math.max(
+  const maxVisualCost = Math.max(
     1,
     ...evaluatedStores.map((e) => Math.max(e.goAndBuyTotal, e.orderOnlineTotal))
   );
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Section Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
-            Go and buy or order online?
+            Product price, travel cost, and best choice
           </h2>
           <p className="text-base text-zinc-600 mt-1">
-            Full routine cost, real road path, and travel time for {contextLabel} from {userLocation.label}
+            Comparing {contextLabel} from {userLocation.label} with real road distance and time
           </p>
         </div>
 
@@ -287,57 +281,108 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
         </button>
       </div>
 
-      {/* Crystal-Clear Human Verdict Banner */}
+      {/* Zero-Confusion Visual Verdict Card (Always separates Product Price + Travel vs Delivery!) */}
       {recommendation && bestGo && bestOrder && (
-        <div
-          className={`editorial-card rounded-3xl p-6 sm:p-7 border ${
-            recommendation.winner === 'go'
-              ? 'border-emerald-300 bg-gradient-to-br from-emerald-50/70 via-white to-white'
-              : 'border-indigo-200 bg-gradient-to-br from-indigo-50/60 via-white to-white'
-          }`}
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-            <div className="space-y-2 max-w-2xl">
-              <span
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${
-                  recommendation.winner === 'go'
-                    ? 'bg-emerald-100 text-emerald-900'
-                    : 'bg-indigo-100 text-indigo-900'
-                }`}
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {recommendation.winner === 'go'
-                  ? 'Best choice: Go and buy'
-                  : 'Best choice: Order online'}
-              </span>
-              <h3 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
-                {recommendation.headline}
-              </h3>
-              <p className="text-base text-zinc-600 leading-relaxed">
-                {recommendation.reason}
-              </p>
-            </div>
+        <div className="editorial-card rounded-3xl p-6 sm:p-7 space-y-6">
+          <div className="space-y-2">
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${
+                recommendation.winner === 'go'
+                  ? 'bg-emerald-100 text-emerald-900'
+                  : 'bg-indigo-100 text-indigo-900'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {recommendation.winner === 'go'
+                ? 'Smartest option: Go and buy'
+                : 'Smartest option: Order online'}
+            </span>
+            <h3 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
+              {recommendation.headline}
+            </h3>
+            <p className="text-base text-zinc-600 leading-relaxed max-w-3xl">
+              {recommendation.reason}
+            </p>
+          </div>
 
-            <div className="grid grid-cols-2 gap-3 shrink-0 lg:min-w-[300px]">
-              <div className="rounded-2xl bg-white border border-zinc-200/90 p-4">
-                <div className="text-xs font-semibold text-zinc-500">Go and buy</div>
-                <div className="font-display text-2xl font-bold text-zinc-900 mt-1 tabular-nums">
-                  {formatLkr(bestGo.goAndBuyTotal)}
-                </div>
-                <div className="text-xs text-zinc-500 mt-1 flex items-center gap-1">
+          {/* Crystal-Clear Visual Side-by-Side: Go Yourself vs Direct Delivery */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Option A: Go and Buy */}
+            <div
+              className={`rounded-2xl p-5 border space-y-3 ${
+                recommendation.winner === 'go'
+                  ? 'bg-emerald-50/45 border-emerald-300'
+                  : 'bg-[#FAFAF8] border-zinc-200/90'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-zinc-700">
+                  Option 1: Go to {SUPERMARKET_MAP[bestGo.supermarketId].shortName}
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-600 bg-white px-2.5 py-1 rounded-full border border-zinc-200">
                   <Clock className="w-3.5 h-3.5" />
                   ~{bestGo.totalRoutineMinutes} min ({bestGo.roundTripKm} km)
-                </div>
+                </span>
               </div>
 
-              <div className="rounded-2xl bg-white border border-zinc-200/90 p-4">
-                <div className="text-xs font-semibold text-zinc-500">Direct delivery</div>
-                <div className="font-display text-2xl font-bold text-zinc-900 mt-1 tabular-nums">
-                  {formatLkr(bestOrder.orderOnlineTotal)}
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <div>
+                  <div className="text-xs text-zinc-500">Product price</div>
+                  <div className="font-display text-lg sm:text-2xl font-bold text-emerald-800 tabular-nums whitespace-nowrap mt-0.5">
+                    {formatLkr(bestGo.goodsTotal)}
+                  </div>
                 </div>
-                <div className="text-xs text-zinc-500 mt-1 flex items-center gap-1">
+                <div>
+                  <div className="text-xs text-zinc-500">Travel cost</div>
+                  <div className="font-display text-base sm:text-xl font-bold text-amber-700 tabular-nums whitespace-nowrap mt-1">
+                    +{formatLkr(bestGo.travelCost)}
+                  </div>
+                </div>
+                <div className="border-l border-zinc-200 pl-2.5 sm:pl-3">
+                  <div className="text-xs text-zinc-500">Total spent</div>
+                  <div className="font-display text-base sm:text-xl font-bold text-zinc-900 tabular-nums whitespace-nowrap mt-1">
+                    {formatLkr(bestGo.goAndBuyTotal)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Option B: Order Online */}
+            <div
+              className={`rounded-2xl p-5 border space-y-3 ${
+                recommendation.winner === 'order'
+                  ? 'bg-indigo-50/45 border-indigo-300'
+                  : 'bg-[#FAFAF8] border-zinc-200/90'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-sm font-semibold text-zinc-700">
+                  Option 2: Order online ({SUPERMARKET_MAP[bestOrder.supermarketId].shortName})
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-800 bg-white px-2.5 py-1 rounded-full border border-indigo-200 whitespace-nowrap">
                   <Truck className="w-3.5 h-3.5" />
-                  0 km travel
+                  0 min travel
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <div>
+                  <div className="text-xs text-zinc-500">Product price</div>
+                  <div className="font-display text-lg sm:text-2xl font-bold text-emerald-800 tabular-nums whitespace-nowrap mt-0.5">
+                    {formatLkr(bestOrder.goodsTotal)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-zinc-500">Delivery fee</div>
+                  <div className="font-display text-base sm:text-xl font-bold text-indigo-700 tabular-nums whitespace-nowrap mt-1">
+                    +{formatLkr(bestOrder.deliveryFee)}
+                  </div>
+                </div>
+                <div className="border-l border-zinc-200 pl-2.5 sm:pl-3">
+                  <div className="text-xs text-zinc-500">Total spent</div>
+                  <div className="font-display text-base sm:text-xl font-bold text-zinc-900 tabular-nums whitespace-nowrap mt-1">
+                    {formatLkr(bestOrder.orderOnlineTotal)}
+                  </div>
                 </div>
               </div>
             </div>
@@ -345,7 +390,7 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
         </div>
       )}
 
-      {/* Interactive Road Path Map */}
+      {/* Interactive Road Route Map */}
       <RoadRouteMap
         userLocation={userLocation}
         stores={mapNodes}
@@ -354,11 +399,11 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
         activeRoute={activeRoute}
       />
 
-      {/* Vehicle & Fuel Efficiency Calculator Controls */}
+      {/* Transport Mode & Visual Breakdown Matrix */}
       <div className="editorial-card rounded-3xl p-6 sm:p-7 space-y-6">
         <div className="space-y-3">
           <div className="text-base font-semibold text-zinc-900">
-            How will you travel back and forth?
+            Select how you travel to see exact fuel or ride cost
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
             {TRANSPORT_MODES.map((m) => {
@@ -385,14 +430,14 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
           </div>
         </div>
 
-        {/* Custom Fuel Consumption Controls for Car or Motorbike */}
+        {/* Fuel Economy Sliders for Car or Motorbike */}
         {(transport === 'car' || transport === 'motorbike') && (
           <div className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/80 p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div className="space-y-2">
               <div className="flex items-center justify-between text-sm">
                 <span className="font-semibold text-zinc-800 flex items-center gap-1.5">
                   <Fuel className="w-4 h-4 text-emerald-700" />
-                  {transport === 'car' ? 'Your car fuel economy' : 'Your motorbike fuel economy'}
+                  {transport === 'car' ? 'Your car mileage' : 'Your motorbike mileage'}
                 </span>
                 <span className="font-bold text-zinc-900 tabular-nums">
                   {transport === 'car' ? `${carKmPerL} km / L` : `${bikeKmPerL} km / L`}
@@ -441,81 +486,151 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
           </div>
         )}
 
-        {/* Store-by-Store Routine Comparison */}
-        <div className="space-y-3.5">
+        {/* Clear Legend for Visual Dual-Bar Breakdown */}
+        <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm text-zinc-600 pt-1">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="w-3 h-3 rounded-sm bg-emerald-600" />
+            Verified product price
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="w-3 h-3 rounded-sm bg-amber-400" />
+            Round trip travel cost
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="w-3 h-3 rounded-sm bg-indigo-400" />
+            Direct delivery fee
+          </span>
+        </div>
+
+        {/* Store-by-Store Clear Equation Cards (Product Price ALWAYS Highlighted First!) */}
+        <div className="space-y-4">
           {evaluatedStores.map((row, idx) => {
             const store = SUPERMARKET_MAP[row.supermarketId];
             const isSelected = effectiveSelectedStore === row.supermarketId;
-            const goodsPct = Math.max(10, Math.round((row.goodsTotal / maxCostBar) * 100));
-            const travelPct = Math.round((row.travelCost / maxCostBar) * 100);
+            const goodsPct = Math.max(12, Math.round((row.goodsTotal / maxVisualCost) * 100));
+            const travelPct = Math.round((row.travelCost / maxVisualCost) * 100);
+            const deliveryPct = Math.round((row.deliveryFee / maxVisualCost) * 100);
 
             return (
               <button
                 key={row.supermarketId}
                 type="button"
                 onClick={() => setSelectedStoreId(row.supermarketId)}
-                className={`w-full text-left p-4 sm:p-5 rounded-2xl border transition-all cursor-pointer space-y-3 ${
+                className={`w-full text-left p-5 rounded-3xl border transition-all cursor-pointer space-y-4 ${
                   isSelected
-                    ? 'border-zinc-900 bg-zinc-50/80 shadow-xs'
+                    ? 'border-zinc-900 bg-zinc-50/75 shadow-sm'
                     : idx === 0
-                    ? 'border-emerald-300 bg-emerald-50/30'
-                    : 'border-zinc-200/80 bg-white hover:border-zinc-300'
+                    ? 'border-emerald-300 bg-emerald-50/25'
+                    : 'border-zinc-200/90 bg-white hover:border-zinc-300'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                {/* Top Row: Store Identity + Clear 3-Part Price Equation */}
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <SupermarketLogo id={row.supermarketId} size="sm" />
+                    <SupermarketLogo id={row.supermarketId} size="md" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-base sm:text-lg font-semibold text-zinc-900">
+                        <span className="text-lg font-semibold text-zinc-900">
                           {store.name}
                         </span>
                         {idx === 0 && (
                           <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-900">
-                            Best Go Total
+                            Best overall value
                           </span>
                         )}
                       </div>
-                      <div className="text-sm text-zinc-500">
-                        {row.branchName} ({row.oneWayKm} km each way, ~{row.totalRoutineMinutes} min routine)
+                      <div className="text-sm text-zinc-500 mt-0.5">
+                        {row.branchName} ({row.oneWayKm} km away, ~{row.totalRoutineMinutes} min trip)
                       </div>
                     </div>
                   </div>
 
-                  <div className="text-right">
-                    <div className="font-display text-2xl font-bold text-zinc-900 tabular-nums leading-none">
-                      {formatLkr(row.goAndBuyTotal)}
+                  {/* 3-Part Visual Equation: Product Price (HERO!) + Travel = Total */}
+                  <div className="grid grid-cols-3 gap-2 sm:gap-5 bg-white rounded-2xl border border-zinc-200/80 px-3 sm:px-4 py-3 shrink-0">
+                    <div>
+                      <div className="text-xs font-medium text-emerald-800 flex items-center gap-1">
+                        <Tag className="w-3 h-3 shrink-0" />
+                        Products
+                      </div>
+                      <div className="font-display text-lg sm:text-2xl font-bold text-emerald-800 tabular-nums whitespace-nowrap leading-tight mt-0.5">
+                        {formatLkr(row.goodsTotal)}
+                      </div>
                     </div>
-                    <div className="text-xs text-zinc-500 mt-1 tabular-nums">
-                      Goods {formatLkr(row.goodsTotal)} + Travel {formatLkr(row.travelCost)}
+
+                    <div className="border-l border-zinc-100 pl-2 sm:pl-3">
+                      <div className="text-xs font-medium text-amber-700">Travel</div>
+                      <div className="font-display text-base sm:text-xl font-bold text-amber-700 tabular-nums whitespace-nowrap leading-tight mt-1">
+                        +{formatLkr(row.travelCost)}
+                      </div>
+                    </div>
+
+                    <div className="border-l border-zinc-200 pl-2 sm:pl-3">
+                      <div className="text-xs font-medium text-zinc-500">Total</div>
+                      <div className="font-display text-base sm:text-xl font-bold text-zinc-900 tabular-nums whitespace-nowrap leading-tight mt-1">
+                        {formatLkr(row.goAndBuyTotal)}
+                      </div>
                     </div>
                   </div>
                 </div>
 
-                {/* Stacked Cost Bar */}
-                <div className="h-3 w-full rounded-full bg-zinc-100 overflow-hidden flex">
-                  <motion.div
-                    initial={{ width: 0 }}
-                    animate={{ width: `${goodsPct}%` }}
-                    transition={{ duration: 0.5 }}
-                    className="h-full"
-                    style={{ backgroundColor: idx === 0 ? '#059669' : '#3F3F46' }}
-                  />
-                  {travelPct > 0 && (
-                    <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${travelPct}%` }}
-                      transition={{ duration: 0.5, delay: 0.06 }}
-                      className="h-full bg-amber-400"
-                    />
-                  )}
+                {/* Smart Dual Visual Bars: Instantly compare Going vs Ordering Online */}
+                <div className="space-y-2 pt-1">
+                  {/* Bar 1: Go and Buy */}
+                  <div className="grid grid-cols-12 items-center gap-2 sm:gap-3 text-xs">
+                    <span className="col-span-3 sm:col-span-2 font-semibold text-zinc-700 whitespace-nowrap">
+                      <span className="sm:hidden">Go</span>
+                      <span className="hidden sm:inline">Go yourself</span>
+                    </span>
+                    <div className="col-span-6 sm:col-span-8 h-3 rounded-full bg-zinc-100 overflow-hidden flex">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${goodsPct}%` }}
+                        transition={{ duration: 0.45 }}
+                        className="h-full bg-emerald-600"
+                      />
+                      {travelPct > 0 && (
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${travelPct}%` }}
+                          transition={{ duration: 0.45, delay: 0.05 }}
+                          className="h-full bg-amber-400"
+                        />
+                      )}
+                    </div>
+                    <span className="col-span-3 sm:col-span-2 text-right font-semibold text-zinc-900 tabular-nums">
+                      {formatLkr(row.goAndBuyTotal)}
+                    </span>
+                  </div>
+
+                  {/* Bar 2: Direct Delivery */}
+                  <div className="grid grid-cols-12 items-center gap-3 text-xs">
+                    <span className="col-span-3 sm:col-span-2 font-medium text-zinc-500">
+                      Delivery
+                    </span>
+                    <div className="col-span-6 sm:col-span-8 h-3 rounded-full bg-zinc-100 overflow-hidden flex">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${goodsPct}%` }}
+                        transition={{ duration: 0.45 }}
+                        className="h-full bg-emerald-600/75"
+                      />
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${deliveryPct}%` }}
+                        transition={{ duration: 0.45, delay: 0.05 }}
+                        className="h-full bg-indigo-400"
+                      />
+                    </div>
+                    <span className="col-span-3 sm:col-span-2 text-right font-medium text-zinc-600 tabular-nums">
+                      {formatLkr(row.orderOnlineTotal)}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-                  <span>{row.travelFormula}</span>
-                  <span className="font-medium text-zinc-700">
-                    Direct delivery option: {formatLkr(row.orderOnlineTotal)} (Rs. {row.deliveryFee} fee)
-                  </span>
+                {/* Travel Detail Footer */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 pt-1">
+                  <span>{row.travelShortLabel}</span>
+                  <span>Direct delivery fee {formatLkr(row.deliveryFee)}</span>
                 </div>
 
                 {row.missingLabels.length > 0 && (
@@ -529,14 +644,14 @@ export const GoVsOrderPlanner: React.FC<GoVsOrderPlannerProps> = ({
           })}
         </div>
 
-        {/* Honest Uber Eats & PickMe Market Check Box */}
+        {/* Honest Uber Eats & PickMe Market Box */}
         <div className="rounded-2xl bg-[#FAFAF8] border border-zinc-200/90 p-5 space-y-3">
           <div className="flex items-center gap-2 text-base font-semibold text-zinc-900">
             <Truck className="w-5 h-5 text-zinc-600" />
             <span>Ordering via Uber Eats or PickMe Market</span>
           </div>
           <p className="text-sm text-zinc-600 leading-relaxed">
-            Mila cannot retrieve live Uber Eats or PickMe Market prices automatically because neither app exposes a public unauthenticated price API. Delivery apps can also add item markups or surge delivery fees compared to direct supermarket orders. Check both directly below before placing an app order.
+            Mila cannot check live Uber Eats or PickMe Market prices automatically because neither app offers an open public catalog. Compare their app fees directly below against the verified product prices above.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <a
