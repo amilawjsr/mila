@@ -90,6 +90,48 @@
           }
         }
       }
+    },
+    {
+      "date": "2026-12-31",
+      "verifiedAt": "2026-12-31T04:07:15.344Z",
+      "totalProducts": 1732,
+      "prices": {
+        "fresh-milk": {
+          "median": 570,
+          "min": 500,
+          "max": 778,
+          "byStore": {
+            "spar": 500,
+            "arpico": 500
+          }
+        },
+        "red-dhal": {
+          "median": 320,
+          "min": 258,
+          "max": 332,
+          "byStore": {
+            "spar": 258,
+            "arpico": 295
+          }
+        },
+        "garlic": {
+          "median": 980,
+          "min": 915,
+          "max": 980,
+          "byStore": {
+            "arpico": 915
+          }
+        },
+        "nadu-rice": {
+          "median": 230,
+          "min": 230,
+          "max": 230,
+          "byStore": {
+            "spar": 230,
+            "arpico": 230
+          }
+        }
+      }
     }
   ]
 }
